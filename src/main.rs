@@ -1856,6 +1856,9 @@ impl KeysApp {
         }
         let password = Zeroizing::new(std::mem::take(&mut self.master));
         let quick = self.quick_unlock;
+        // Trancar deixa gravações na thread/fila: o job lê o arquivo, então espera a última edição chegar ao
+        // disco (senão o cofre abre sem ela e o próximo save a sobrescreve).
+        self.flush_saves();
         self.start_job(ctx, tr("unlocking…"), Job::Unlock { path, password, quick });
     }
 

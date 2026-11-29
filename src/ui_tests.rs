@@ -5272,3 +5272,35 @@ fn changing_the_master_password_writes_the_new_key_and_locks() {
     let disco: serde_json::Value = serde_json::from_slice(&plain).expect("o arquivo é o JSON do cofre");
     assert_eq!(disco["items"].as_array().map(Vec::len), Some(3), "o conteúdo do cofre atravessou a troca");
 }
+
+/// Destrancar logo depois de trancar com a gravação ainda na thread: o job lê o arquivo, então espera a fila
+/// — senão o cofre aberto não tem a última edição e o próximo save a sobrescreve.
+#[test]
+fn unlocking_after_locking_waits_for_the_pending_write_and_opens_the_last_edit() {
+    let mut app = unlocked("unlock-waits", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("unlock-waits");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().toggle_favorite(&a);
+    run_until_held(&mut harness);
+    harness.state_mut().lock();
+    // A gravação é solta de outra thread: o destrancar bloqueia esperando por ela.
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        hold.release();
+    });
+    let ctx = harness.ctx.clone();
+    harness.state_mut().master = "qa".into();
+    harness.state_mut().unlock(&ctx);
+    wait_for_job(&mut harness);
+    releaser.join().expect("thread de soltar");
+    assert!(harness.state().err.is_none(), "sem erro: {:?}", harness.state().err);
+    assert!(!harness.state().locked(), "destrancou");
+    assert_eq!(item_by_id(harness.state(), &a)["favorite"], serde_json::Value::Bool(true), "o cofre aberto tem a última edição");
+}
