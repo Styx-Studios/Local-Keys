@@ -5622,3 +5622,26 @@ fn creating_a_vault_at_a_new_path_does_not_ask() {
     wait_for_job(&mut harness);
     assert!(!harness.state().locked());
 }
+
+/// Na tela de trancado o Enter só destranca com o foco no campo da senha mestra: nos outros campos ele não
+/// dispara nada.
+#[test]
+fn enter_unlocks_only_from_the_master_password_field() {
+    let mut app = app("enter-unlock", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("enter-unlock");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("nao-existe.tkeys").display().to_string();
+    app.master = "pw".into();
+    let mut harness = harness(app);
+    harness.run_steps(3);
+
+    harness.get_all_by_role(Role::TextInput).next().expect("campo do caminho").click();
+    harness.run_steps(2);
+    press(&mut harness, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(harness.state().master, "pw", "Enter no campo do caminho não destranca");
+
+    harness.get_all_by_role(Role::PasswordInput).next().expect("campo da senha mestra").click();
+    harness.run_steps(2);
+    press(&mut harness, egui::Key::Enter, egui::Modifiers::NONE);
+    assert!(harness.state().master.is_empty(), "Enter na senha mestra destranca");
+}

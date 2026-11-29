@@ -5430,6 +5430,8 @@ impl KeysApp {
         // Os campos encolhem com a janela (340 pt é a largura mínima) e nunca passam de 260.
         let field = (ui.available_width() - 150.0).clamp(120.0, 260.0);
 
+        // Enter só destranca com o foco na senha mestra (nos outros campos ele não faz nada de novo).
+        let mut master_enter = false;
         egui::Grid::new("unlock").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
             let label = ui.label(".tkeys");
             ui.horizontal(|ui| {
@@ -5451,7 +5453,8 @@ impl KeysApp {
             ui.end_row();
 
             let label = ui.label(tr("Master password"));
-            ui.add(line(&mut self.master).password(true).desired_width(field)).labelled_by(label.id);
+            let master_field = ui.add(line(&mut self.master).password(true).desired_width(field)).labelled_by(label.id);
+            master_enter = master_field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.end_row();
         });
 
@@ -5464,7 +5467,7 @@ impl KeysApp {
         ui.horizontal(|ui| {
             let ready = !busy && !self.path.trim().is_empty() && !self.master.is_empty();
             if ui.add_enabled_ui(ready, |ui| pill(ui, tr("Unlock"), true)).inner.clicked()
-                || (!busy && !self.palette.is_open() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !self.master.is_empty()))
+                || (!busy && !self.palette.is_open() && master_enter && !self.master.is_empty())
             {
                 self.unlock(ctx);
             }
