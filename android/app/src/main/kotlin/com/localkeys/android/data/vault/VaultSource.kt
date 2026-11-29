@@ -23,4 +23,13 @@ object VaultSource {
 
     /** A leitura de [readUri] ainda vale? Só se o cofre atual continua sendo ele. */
     fun isCurrent(readUri: String, currentVaultUri: String?): Boolean = readUri == currentVaultUri
+
+    /**
+     * Ao voltar ao app trancado, o arquivo relido substitui o conteúdo conhecido? Só se continua sendo o cofre atual,
+     * o cofre ainda está trancado (destrancado, a mudança de fora é o diálogo de conflito) e o arquivo mudou: outra
+     * tela do processo (o destrancar do autofill, o provedor de credenciais) ou outro aparelho gravou nele. Leitura
+     * que falhou não troca nada (o conhecido continua valendo).
+     */
+    fun adoptRefresh(readUri: String, currentVaultUri: String?, unlocked: Boolean, read: ByteArray?, known: ByteArray?): Boolean =
+        read != null && !unlocked && isCurrent(readUri, currentVaultUri) && (known == null || !read.contentEquals(known))
 }

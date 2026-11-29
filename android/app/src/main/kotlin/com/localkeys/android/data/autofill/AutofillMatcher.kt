@@ -74,6 +74,10 @@ object AutofillMatcher {
         return Suggestions(ranked.take(MAX_DATASETS), (ranked.size - MAX_DATASETS).coerceAtLeast(0))
     }
 
+    /** Todos os logins do site ou do app (sem o teto da lista), na ordem do cofre. */
+    fun allFor(vault: Vault?, packageName: String?, webDomain: String?): List<Item> =
+        matchingItems(vault, packageName, webDomain)
+
     /** Os itens que casam com o site ou com o app, na ordem do cofre. */
     private fun matchingItems(vault: Vault?, packageName: String?, webDomain: String?): List<Item> {
         val v = vault ?: return emptyList()

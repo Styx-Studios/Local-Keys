@@ -9,6 +9,14 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
+    <!-- Tela transparente do destrancar do autofill: por baixo continua o app que pediu. -->
+    <style name="Theme.LocalKeys.Translucent" parent="Theme.LocalKeys.Base">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
     <!--
       Splash screen theme (androidx.core:core-splashscreen).
       - Background: indigo da marca

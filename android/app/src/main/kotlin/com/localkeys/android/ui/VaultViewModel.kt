@@ -63,7 +63,11 @@ import com.localkeys.android.data.vault.Item
 import com.localkeys.android.data.vault.ItemKind
 import com.localkeys.android.data.vault.Login
 import com.localkeys.android.data.vault.Vault
+import com.localkeys.android.data.autofill.AutofillSavePlan
+import com.localkeys.android.data.autofill.SavePlan
+import com.localkeys.android.data.vault.AutoLockChoices
 import com.localkeys.android.data.vault.VaultAutofillCache
+import com.localkeys.android.data.vault.VaultLocker
 import com.localkeys.android.data.vault.VaultRepository
 import com.localkeys.android.data.vault.VaultSaver
 import com.localkeys.android.data.vault.VaultSession
@@ -130,6 +134,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         /** Nome do arquivo do cofre (o que o SAF mostra), para a tela de desbloqueio e as configurações. */
         val vaultName: String? = null,
         val biometricAvailable: Boolean = false,
+        /** O cofre cujo arquivo já foi lido (o destrancar só funciona com ele igual a [vaultUri]). */
+        val loadedUri: String? = null,
+        /** Minutos fora do app até trancar sozinho ([AutoLockChoices]). */
+        val autoLockMinutes: Int = AutoLockChoices.DEFAULT,
         val busy: Boolean = false,
         val error: String? = null,
         val notice: String? = null,
@@ -182,7 +190,27 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingExport: String? = null
     private var importJob: kotlinx.coroutines.Job? = null
 
+    /** O trancar sozinho (tela apagada, prazo vencido) chega aqui de qualquer thread. */
+    private val autoLock: () -> Unit = {
+        viewModelScope.launch(Dispatchers.Main) { if (_state.value.vault != null) lock() }
+    }
+
+    /** Publica na tela qual cofre já está lido (depois de cada mudança do conteúdo conhecido da sessão). */
+    private fun publishLoaded() {
+        _state.update { it.copy(loadedUri = session.knownUri) }
+    }
+
+    override fun onCleared() {
+        VaultLocker.unregister(autoLock)
+        AutofillSaveBridge.unregisterIf(autofillSaver)
+        super.onCleared()
+    }
+
     init {
+        VaultLocker.register(autoLock)
+        viewModelScope.launch {
+            settings.autoLockMinutes.collect { minutes -> _state.update { it.copy(autoLockMinutes = minutes) } }
+        }
         viewModelScope.launch {
             // A chave biométrica única das versões antigas vira a do cofre atual antes de qualquer leitura.
             runCatching { settings.migrateLegacy() }
@@ -192,6 +220,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 settings.vaultUri.distinctUntilChanged().collect { uri ->
                     if (VaultSource.onUriObserved(session.knownUri, uri) == VaultSource.UriAction.Reload) {
                         session.forget()
+                        publishLoaded()
                         _state.update {
                             it.copy(vaultUri = uri, vaultName = null, biometricAvailable = uri != null && biometricKeys.containsKey(uri))
                         }
@@ -277,6 +306,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Minutos fora do app até trancar sozinho. */
+    fun setAutoLockMinutes(minutes: Int) {
+        viewModelScope.launch { settings.setAutoLockMinutes(minutes) }
+    }
+
     /** Liga ou desliga a cópia do TOTP depois do autofill. */
     fun setCopyTotpAfterAutofill(enabled: Boolean) {
         viewModelScope.launch { settings.setCopyTotpAfterAutofill(enabled) }
@@ -304,11 +338,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 // ainda é o cofre atual.
                 if (!VaultSource.isCurrent(uri, _state.value.vaultUri)) return@launch
                 session.load(uri, bytes)
+                publishLoaded()
                 rememberVault(uri)
             } catch (e: Exception) {
                 // Falha de uma leitura que já não é a do cofre atual não pode esquecer o cofre bom.
                 if (!VaultSource.isCurrent(uri, _state.value.vaultUri)) return@launch
                 session.forget()
+                publishLoaded()
                 _state.update {
                     it.copy(
                         vaultUri = null,
@@ -317,6 +353,27 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 _state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    /**
+     * Ao voltar ao app com o cofre trancado: relê o arquivo, porque outra tela do processo (o destrancar do autofill,
+     * que grava logins; o provedor de credenciais) ou outro aparelho pode ter gravado nele, e destrancar o conteúdo
+     * velho perderia isso (e a próxima gravação daria conflito). Enquanto relê, a digital automática espera.
+     */
+    fun refreshLocked() {
+        val uri = _state.value.vaultUri ?: return
+        if (_state.value.vault != null || _state.value.busy) return
+        _state.update { it.copy(loadedUri = null) }
+        viewModelScope.launch {
+            try {
+                val bytes = readDocumentBytes(getApplication<Application>().contentResolver, Uri.parse(uri))
+                if (VaultSource.adoptRefresh(uri, _state.value.vaultUri, _state.value.vault != null, bytes, session.known)) {
+                    session.load(uri, bytes!!)
+                }
+            } finally {
+                publishLoaded()
             }
         }
     }
@@ -388,6 +445,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 // `force`: o SAF acabou de criar/sobrescrever o documento — não há mudança externa a proteger.
                 withContext(Dispatchers.IO) { session.writeCreated(uri.toString(), file, ResolverDocument(resolver, uri)) }
+                publishLoaded()
             } catch (e: Exception) {
                 // A gravação pode ter começado: um cofre possivelmente válido não é apagado por falha de releitura.
                 _state.update { it.copy(error = str(R.string.msg_create_failed, createFailureText(e)), busy = false) }
@@ -440,6 +498,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 val bytes = readDocumentBytes(resolver, Uri.parse(uri))
                     ?: throw IOException(str(R.string.err_file_not_found))
                 val vault = session.reload(uri, bytes)
+                publishLoaded()
                 syncAutofillCache(vault)
                 _state.update { it.copy(vault = vault, busy = false, notice = str(R.string.msg_reloaded)) }
             } catch (e: Exception) {
@@ -950,7 +1009,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             CredentialBridge.unregister()
         } else {
             VaultAutofillCache.set(vault)
-            AutofillSaveBridge.register(::persistAutofillLogin)
+            AutofillSaveBridge.register(autofillSaver)
             CredentialBridge.register(::persistNewItems)
         }
     }
@@ -977,6 +1036,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 val bytes = readDocumentBytes(getApplication<Application>().contentResolver, Uri.parse(uri))
                     ?: throw IOException(str(R.string.err_file_not_found))
                 session.reload(uri, bytes)
+                publishLoaded()
                 once()
                 null
             } catch (e: Exception) {
@@ -992,53 +1052,38 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      * de login e recifra/grava. Sem duplicar quando já existe a mesma
      * combinação usuário+senha+site.
      */
-    private fun persistAutofillLogin(request: AutofillSaveBridge.LoginSaveRequest) {
-        viewModelScope.launch(Dispatchers.Default) {
+    /** O handler da ponte do autofill (uma referência só, para o [onCleared] tirar exatamente o dele). */
+    private val autofillSaver: (AutofillSaveBridge.LoginSaveRequest) -> Unit = { request ->
+        viewModelScope.launch { saveAutofillLogin(request) }
+    }
+
+    /**
+     * Grava um login vindo do "Salvar no Local Keys?" ([AutofillSavePlan]): o exato já salvo não muda nada, o mesmo
+     * usuário do site com senha nova atualiza a senha do item, o resto vira item novo. Devolve o que foi feito, ou
+     * null se não deu (cofre trancado no meio do caminho, falha de gravação: o usuário salva manualmente depois).
+     */
+    suspend fun saveAutofillLogin(request: AutofillSaveBridge.LoginSaveRequest): SavePlan? =
+        withContext(Dispatchers.Default) {
             try {
                 val vault = repository.vault
-                val dupe = vault.items.any { item ->
-                    item.kind == ItemKind.LOGIN &&
-                        item.login?.username == request.username &&
-                        item.login?.password == request.password &&
-                        request.uris.isNotEmpty() &&
-                        item.login?.uris?.intersect(request.uris.toSet())?.isNotEmpty() == true
-                }
-                if (dupe) return@launch
-
+                val plan = AutofillSavePlan.decide(vault, request.packageName, request.webDomain, request.username, request.password)
                 val now = System.currentTimeMillis()
-                val domain = request.uris.firstNotNullOfOrNull { AutofillMatcher.normalizeDomain(it) }
-                val item = Item(
-                    id = UUID.randomUUID().toString(),
-                    kind = ItemKind.LOGIN,
-                    name = domain?.takeIf { it.isNotBlank() }
-                        ?: request.username.takeIf { it.isNotBlank() }
-                        ?: str(R.string.autofill_default_name),
-                    favorite = false,
-                    folderId = null,
-                    notes = "",
-                    createdAt = now,
-                    updatedAt = now,
-                    deletedAt = null,
-                    login = Login(
+                val updated = AutofillSavePlan.apply(vault, plan, request.password, now) {
+                    AutofillSavePlan.newLoginItem(
+                        id = UUID.randomUUID().toString(),
                         username = request.username,
                         password = request.password,
                         uris = request.uris,
-                        totp = "",
-                    ),
-                    card = null,
-                    identity = null,
-                    passwordHistory = null,
-                    customFields = null,
-                    attachments = null,
-                )
-                repository.addItem(item)
-                persistAndCommit(repository.vault, notice = null)
+                        now = now,
+                        fallbackName = str(R.string.autofill_default_name),
+                    )
+                }
+                if (updated != null) persistAndCommit(updated, notice = null)
+                plan
             } catch (_: Exception) {
-                // Cofre trancou no meio do caminho ou falha de gravação: o
-                // autofill segue normal e o usuário salva manualmente depois.
+                null
             }
         }
-    }
 
     // ── Sincronização: levar o cofre para outra pasta / juntar com outra cópia ──
 
@@ -1084,6 +1129,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 settings.forgetRecentVault(oldUri)
                 settings.touchRecentVault(newUri, newName)
                 session.load(newUri, back)
+                publishLoaded()
                 _state.update { it.copy(vaultUri = newUri, vaultName = newName, busy = false) }
                 settings.setVaultUri(newUri)
                 _state.update {

@@ -16,6 +16,10 @@ object AutofillSaveBridge {
         val username: String,
         val password: String,
         val uris: List<String>,
+        /** O app que pediu (casa pelo pacote quando não há site). */
+        val packageName: String? = null,
+        /** O site da página, quando é um navegador. */
+        val webDomain: String? = null,
     )
 
     @Volatile
@@ -32,6 +36,11 @@ object AutofillSaveBridge {
     /** O VM chama ao travar o cofre. */
     fun unregister() {
         handler = null
+    }
+
+    /** O VM que está saindo tira o próprio handler (o de outro VM aberto continua). */
+    fun unregisterIf(onSave: (LoginSaveRequest) -> Unit) {
+        if (handler === onSave) handler = null
     }
 
     /** Devolve false se não há quem persista (cofre trancado). */

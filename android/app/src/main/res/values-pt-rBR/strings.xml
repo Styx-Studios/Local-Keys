@@ -72,6 +72,9 @@
     <string name="field_phone">Telefone</string>
     <string name="field_address">Endereço</string>
     <string name="field_notes">Notas</string>
+    <string name="note_cut">Mostrando os primeiros %1$,d de %2$,d caracteres.</string>
+    <string name="note_copy_all">Copiar a nota inteira</string>
+    <string name="note_too_big_to_edit">Esta nota tem %1$,d caracteres, longa demais para editar no celular. Ela fica como está; edite no Local Keys do computador.</string>
     <string name="field_totp">Chave TOTP (2FA)</string>
     <string name="field_folder">Pasta</string>
 
@@ -128,8 +131,13 @@
     <!-- Autofill -->
     <string name="autofill_service_label">Preenchimento do Local Keys</string>
     <string name="autofill_unlock">Desbloquear o Local Keys</string>
-    <string name="autofill_notify_channel">Autofill</string>
-    <string name="autofill_save_locked">Destrave o Local Keys para salvar credenciais novas.</string>
+    <string name="autofill_unlock_title">Desbloquear o Local Keys</string>
+    <string name="autofill_unlock_use_password">Usar a senha-mestra</string>
+    <string name="autofill_unlock_nothing">Nenhum login salvo para este app ou site.</string>
+    <string name="autofill_saved">Login salvo no Local Keys.</string>
+    <string name="autofill_saved_updated">Senha atualizada no Local Keys.</string>
+    <string name="autofill_saved_already">Este login já está no Local Keys.</string>
+    <string name="autofill_save_failed">Não deu para salvar o login. Abra o Local Keys e adicione por lá.</string>
 
     <!-- Mensagens do ViewModel (notícias e erros de operação) -->
     <string name="msg_password_empty">Digite a senha-mestra.</string>
@@ -420,9 +428,17 @@
     <!-- Configurações -->
     <string name="settings_title">Configurações</string>
     <string name="settings_security">Segurança</string>
+    <string name="settings_auto_lock">Trancar sozinho</string>
+    <string name="settings_auto_lock_body">%1$s depois de sair do app (o preenchimento automático continua funcionando até lá). Apagar a tela tranca sempre.</string>
+    <string name="settings_auto_lock_body_now">Assim que você sai do app. Apagar a tela tranca sempre.</string>
+    <string name="settings_auto_lock_now">Assim que sair</string>
+    <plurals name="settings_auto_lock_minutes">
+        <item quantity="one">%d minuto</item>
+        <item quantity="other">%d minutos</item>
+    </plurals>
     <string name="biometric_no_hardware">Este aparelho não tem digital ou rosto cadastrados com segurança forte.</string>
     <string name="settings_default">Usar o Local Keys como padrão</string>
-    <string name="settings_default_hint">O Android escolhe um gerenciador para preencher senhas nos apps e no navegador. As telas são do sistema; o Local Keys só preenche com o cofre destrancado.</string>
+    <string name="settings_default_hint">O Android escolhe um gerenciador para preencher senhas nos apps e no navegador. As telas são do sistema. Com o cofre trancado, a lista do preenchimento pede só a digital, ali mesmo.</string>
     <string name="settings_autofill">Preenchimento automático</string>
     <string name="settings_autofill_body">Preenche usuário e senha nos campos de login de apps e sites, e oferece guardar no cofre os logins novos.</string>
     <string name="settings_credentials">Senhas e passkeys</string>

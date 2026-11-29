@@ -80,6 +80,18 @@ object FieldClassifier {
         }
     }
 
+    /**
+     * O campo único de uma tela sem usuário, senha nem código declarado tem cara de código de uso único? Numérico
+     * (teclado de números, `inputmode="numeric"`, `type="number"`) com até 10 dígitos permitidos, ou qualquer campo
+     * de 4 a 8 caracteres. Só é oferecido quando o app ou o site tem um login com TOTP, então um campo numérico
+     * qualquer de outra tela não vira sugestão.
+     */
+    fun isCodeShaped(numeric: Boolean, maxLength: Int?): Boolean = when {
+        maxLength != null && maxLength in 4..8 -> true
+        numeric -> maxLength == null || maxLength in 4..10
+        else -> false
+    }
+
     /** "verificationCode" / "codigo_de_verificação" / "otp-input" → palavras minúsculas e sem acento. */
     fun tokens(text: String): List<String> {
         val plain = Normalizer.normalize(text, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")

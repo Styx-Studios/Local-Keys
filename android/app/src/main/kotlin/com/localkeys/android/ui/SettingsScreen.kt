@@ -44,6 +44,9 @@ import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SyncAlt
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.ui.res.pluralStringResource
+import com.localkeys.android.data.vault.AutoLockChoices
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -103,6 +106,8 @@ fun SettingsScreen(
     onExport: () -> Unit,
     copyTotpAfterAutofill: Boolean,
     onCopyTotpAfterAutofill: (Boolean) -> Unit,
+    autoLockMinutes: Int,
+    onAutoLockMinutes: (Int) -> Unit,
     updateState: UpdateViewModel.UiState,
     updateActions: UpdateActions,
 ) {
@@ -169,6 +174,8 @@ fun SettingsScreen(
                     if (biometricOn) onDisableBiometric() else onEnableBiometric()
                 },
             )
+
+            AutoLockRow(autoLockMinutes, onAutoLockMinutes)
 
             SectionTitle(stringResource(R.string.settings_default))
             Text(
@@ -296,6 +303,46 @@ private fun AppearanceSection(themeMode: String, onThemeMode: (String) -> Unit) 
         )
     }
 }
+
+/** "Trancar sozinho": quantos minutos fora do app até trancar (apagar a tela tranca sempre). */
+@Composable
+private fun AutoLockRow(minutes: Int, onPick: (Int) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    ListItem(
+        leadingContent = { Icon(Icons.Outlined.Timer, contentDescription = null) },
+        headlineContent = { Text(stringResource(R.string.settings_auto_lock)) },
+        supportingContent = {
+            Text(
+                if (minutes == 0) {
+                    stringResource(R.string.settings_auto_lock_body_now)
+                } else {
+                    stringResource(R.string.settings_auto_lock_body, autoLockLabel(minutes))
+                },
+            )
+        },
+        modifier = Modifier.clickable { open = true },
+    )
+    if (open) {
+        ChoiceDialog(
+            title = stringResource(R.string.settings_auto_lock),
+            options = AutoLockChoices.minutes.map { it.toString() to autoLockLabel(it) },
+            selected = minutes.toString(),
+            onPick = {
+                onPick(it.toInt())
+                open = false
+            },
+            onDismiss = { open = false },
+        )
+    }
+}
+
+@Composable
+private fun autoLockLabel(minutes: Int): String =
+    if (minutes == 0) {
+        stringResource(R.string.settings_auto_lock_now)
+    } else {
+        pluralStringResource(R.plurals.settings_auto_lock_minutes, minutes, minutes)
+    }
 
 @Composable
 private fun ChoiceDialog(

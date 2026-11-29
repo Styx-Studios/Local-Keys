@@ -5,10 +5,6 @@
     <!-- Desbloqueio rápido: o BiometricPrompt exige esta permissão (API 28+). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
-    <!-- Notificação de feedback do autofill (cofre trancado). O app não a pede ao abrir: sem ela, o aviso sai
-         como toast (LocalKeysAutofillService.notify). -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
     <!-- Atualizador opcional (desligado por padrão): a única rede do app é ler as releases do Local Keys no GitHub
          e baixar o APK, e só com a verificação automática ligada ou no "verificar agora". -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -27,6 +23,7 @@
     </queries>
 
     <application
+        android:name=".KeysApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -71,6 +68,16 @@
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Destrancar por cima do app que pediu o preenchimento (ou o salvar): só a digital aparece; a senha-mestra
+             só se a digital não der. Só os PendingIntents do próprio serviço a abrem. -->
+        <activity
+            android:name=".autofill.AutofillUnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.LocalKeys.Translucent" />
 
         <!-- Provedor do Credential Manager (Android 14+): senhas e passkeys. Ativado em
              Configurações > Senhas, passkeys e contas. -->

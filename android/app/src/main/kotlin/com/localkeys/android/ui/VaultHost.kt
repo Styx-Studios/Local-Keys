@@ -254,6 +254,8 @@ fun VaultHost(
                 onExport = { exportOpen = true },
                 copyTotpAfterAutofill = state.copyTotpAfterAutofill,
                 onCopyTotpAfterAutofill = viewModel::setCopyTotpAfterAutofill,
+                autoLockMinutes = state.autoLockMinutes,
+                onAutoLockMinutes = viewModel::setAutoLockMinutes,
                 updateState = updateState,
                 updateActions = updateActions,
             )

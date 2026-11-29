@@ -1,9 +1,21 @@
 package com.localkeys.android.data.autofill
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FieldClassifierTest {
+
+    @Test
+    fun `lone code-shaped field`() {
+        assertTrue(FieldClassifier.isCodeShaped(numeric = true, maxLength = null))
+        assertTrue(FieldClassifier.isCodeShaped(numeric = true, maxLength = 6))
+        assertTrue(FieldClassifier.isCodeShaped(numeric = false, maxLength = 6))
+        assertFalse(FieldClassifier.isCodeShaped(numeric = false, maxLength = null))
+        assertFalse(FieldClassifier.isCodeShaped(numeric = true, maxLength = 16))
+        assertFalse(FieldClassifier.isCodeShaped(numeric = false, maxLength = 40))
+    }
 
     private fun kind(hints: List<String> = emptyList(), autocomplete: String? = null, vararg texts: String) =
         FieldClassifier.classify(FieldSignals(hints, autocomplete, texts.toList()))

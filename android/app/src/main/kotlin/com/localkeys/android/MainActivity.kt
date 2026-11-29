@@ -128,6 +128,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Trancado: relê o cofre (o destrancar do autofill pode ter gravado um login enquanto o app estava fora).
+        viewModel.refreshLocked()
+    }
+
     override fun onResume() {
         super.onResume()
         // Verificação automática (só se ligada, no máximo a cada 24 h) e a volta da tela de permissão de instalar.

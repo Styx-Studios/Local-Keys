@@ -35,14 +35,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,14 +68,31 @@ fun UnlockScreen(
     onBiometricUnlock: () -> Unit,
     onErrorShown: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Pedir a digital sozinho ao abrir e ao voltar (a tela do autofill pede ela mesma: false). */
+    autoBiometric: Boolean = true,
 ) {
     // A senha digitada não passa de um cofre para o outro.
     var password by rememberSaveable(state.vaultUri) { mutableStateOf("") }
-    // Com a biometria ligada, o pedido de digital/rosto já sobe ao abrir a tela (uma vez por abertura; cancelar
-    // deixa a senha-mestra à mão e o botão de biometria continua lá).
+    // Com a biometria ligada, o pedido de digital/rosto sobe sozinho ao abrir a tela e a cada volta ao app trancado
+    // (uma vez por volta; cancelar deixa a senha-mestra à mão e o botão de biometria continua lá). Espera o arquivo
+    // do cofre estar lido: antes disso a digital não teria o que abrir.
     var autoPrompted by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.vaultUri, state.biometricAvailable) {
-        if (!autoPrompted && state.vaultUri != null && state.biometricAvailable && !state.busy) {
+    var resumes by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumes++
+                Lifecycle.Event.ON_STOP -> autoPrompted = false
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val loaded = state.vaultUri != null && state.loadedUri == state.vaultUri
+    LaunchedEffect(state.vaultUri, state.biometricAvailable, loaded, resumes) {
+        if (autoBiometric && !autoPrompted && resumes > 0 && loaded && state.biometricAvailable && !state.busy) {
             autoPrompted = true
             onBiometricUnlock()
         }

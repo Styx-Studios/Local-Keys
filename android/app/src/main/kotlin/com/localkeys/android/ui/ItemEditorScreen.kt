@@ -240,14 +240,25 @@ fun ItemEditorScreen(
                 ItemKind.NOTE -> Unit
             }
 
-            OutlinedTextField(
-                value = state.notes,
-                onValueChange = { state.notes = it },
-                label = { Text(stringResource(if (state.kind == ItemKind.NOTE) R.string.field_note else R.string.field_notes)) },
-                minLines = if (state.kind == ItemKind.NOTE) 6 else 3,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (LongText.isCut(state.notes, LongText.NOTE_EDIT_MAX)) {
+                // Nota gigante: o campo de texto mediria tudo e derrubaria o app. A nota fica como está (salvar não a
+                // muda) e o resto do item continua editável.
+                Text(
+                    stringResource(R.string.note_too_big_to_edit, state.notes.length),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                OutlinedTextField(
+                    value = state.notes,
+                    onValueChange = { state.notes = it },
+                    label = { Text(stringResource(if (state.kind == ItemKind.NOTE) R.string.field_note else R.string.field_notes)) },
+                    minLines = if (state.kind == ItemKind.NOTE) 6 else 3,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             CustomFieldsEditor(state)
             AttachmentsEditor(state, busy, vaultBytes)

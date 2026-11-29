@@ -13,6 +13,17 @@ import org.junit.Test
  */
 class VaultSourceTest {
 
+    @Test
+    fun `refresh adopts a changed file only while locked and for the current vault`() {
+        val known = byteArrayOf(1, 2)
+        val changed = byteArrayOf(1, 2, 3)
+        assertTrue(VaultSource.adoptRefresh("a", "a", unlocked = false, read = changed, known = known))
+        assertFalse(VaultSource.adoptRefresh("a", "a", unlocked = false, read = known.copyOf(), known = known))
+        assertFalse(VaultSource.adoptRefresh("a", "a", unlocked = true, read = changed, known = known))
+        assertFalse(VaultSource.adoptRefresh("a", "b", unlocked = false, read = changed, known = known))
+        assertFalse(VaultSource.adoptRefresh("a", "a", unlocked = false, read = null, known = known))
+    }
+
     private val a = "content://docs/a.tkeys"
     private val b = "content://docs/b.tkeys"
 

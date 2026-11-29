@@ -210,7 +210,7 @@ private fun DetailHeader(item: Item, folders: List<Folder>) {
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                text = item.name.ifBlank { stringResource(R.string.item_untitled) },
+                text = LongText.head(item.name, LongText.NAME_SHOWN_MAX).ifBlank { stringResource(R.string.item_untitled) },
                 style = MaterialTheme.typography.headlineSmall,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -522,12 +522,27 @@ private fun TotpField(secret: String, clock: State<Long>) {
 
 @Composable
 private fun NoteBlock(text: String) {
+    // Nota gigante: só o começo é desenhado ([LongText]); copiar leva o texto inteiro.
+    val cut = LongText.isCut(text, LongText.NOTE_SHOWN_MAX)
     SelectionContainer {
         Text(
-            text = text,
+            text = LongText.head(text, LongText.NOTE_SHOWN_MAX),
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.fillMaxWidth().padding(Gutter),
         )
+    }
+    if (cut) {
+        val context = LocalContext.current
+        Text(
+            stringResource(R.string.note_cut, LongText.NOTE_SHOWN_MAX, text.length),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Gutter),
+        )
+        TextButton(
+            onClick = { copyToClipboard(context, context.getString(R.string.field_notes), text, sensitive = true) },
+            modifier = Modifier.padding(horizontal = 4.dp),
+        ) { Text(stringResource(R.string.note_copy_all)) }
     }
 }
 

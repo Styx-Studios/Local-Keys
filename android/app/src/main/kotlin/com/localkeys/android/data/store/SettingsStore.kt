@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.localkeys.android.data.vault.AutoLockChoices
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -119,6 +121,15 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    /** Minutos fora do app até o cofre trancar sozinho (0 = assim que sai; ver [AutoLockChoices]). */
+    val autoLockMinutes: Flow<Int> = context.dataStore.data
+        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .map { AutoLockChoices.sanitize(it[Keys.AUTO_LOCK_MINUTES]) }
+
+    suspend fun setAutoLockMinutes(minutes: Int) {
+        context.dataStore.edit { it[Keys.AUTO_LOCK_MINUTES] = AutoLockChoices.sanitize(minutes) }
+    }
+
     /** Copiar o TOTP para a área de transferência depois de preencher um login que tem TOTP (padrão: ligado). */
     val copyTotpAfterAutofill: Flow<Boolean> = context.dataStore.data
         .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
@@ -194,6 +205,7 @@ class SettingsStore(private val context: Context) {
         val RECENT_VAULTS = stringPreferencesKey("recent_vaults")
         val BIOMETRIC_KEYS = stringPreferencesKey("biometric_keys")
         val COPY_TOTP = booleanPreferencesKey("copy_totp_after_autofill")
+        val AUTO_LOCK_MINUTES = intPreferencesKey("auto_lock_minutes")
         val LIST_FOLDER = stringPreferencesKey("list_folder")
         val UPDATE_AUTO = booleanPreferencesKey("update_auto")
         val UPDATE_LAST_CHECK = longPreferencesKey("update_last_check")

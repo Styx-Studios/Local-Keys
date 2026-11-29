@@ -73,6 +73,9 @@
     <string name="field_phone">Phone</string>
     <string name="field_address">Address</string>
     <string name="field_notes">Notes</string>
+    <string name="note_cut">Showing the first %1$,d of %2$,d characters.</string>
+    <string name="note_copy_all">Copy the whole note</string>
+    <string name="note_too_big_to_edit">This note has %1$,d characters, too long to edit on the phone. It stays as it is; edit it in Local Keys on the computer.</string>
     <string name="field_totp">TOTP key (2FA)</string>
     <string name="field_folder">Folder</string>
 
@@ -129,8 +132,13 @@
     <!-- Autofill -->
     <string name="autofill_service_label">Local Keys autofill</string>
     <string name="autofill_unlock">Unlock Local Keys</string>
-    <string name="autofill_notify_channel">Autofill</string>
-    <string name="autofill_save_locked">Unlock Local Keys to save new credentials.</string>
+    <string name="autofill_unlock_title">Unlock Local Keys</string>
+    <string name="autofill_unlock_use_password">Use master password</string>
+    <string name="autofill_unlock_nothing">No saved login for this app or site.</string>
+    <string name="autofill_saved">Login saved in Local Keys.</string>
+    <string name="autofill_saved_updated">Password updated in Local Keys.</string>
+    <string name="autofill_saved_already">This login is already in Local Keys.</string>
+    <string name="autofill_save_failed">Could not save the login. Open Local Keys and add it there.</string>
 
     <!-- Mensagens do ViewModel (notícias e erros de operação) -->
     <string name="msg_password_empty">Enter the master password.</string>
@@ -421,9 +429,17 @@
     <!-- Configurações -->
     <string name="settings_title">Settings</string>
     <string name="settings_security">Security</string>
+    <string name="settings_auto_lock">Lock automatically</string>
+    <string name="settings_auto_lock_body">%1$s after leaving the app (autofill keeps working until then). Turning the screen off always locks.</string>
+    <string name="settings_auto_lock_body_now">As soon as you leave the app. Turning the screen off always locks.</string>
+    <string name="settings_auto_lock_now">As soon as you leave</string>
+    <plurals name="settings_auto_lock_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
     <string name="biometric_no_hardware">This device has no fingerprint or face enrolled with strong security.</string>
     <string name="settings_default">Use Local Keys as default</string>
-    <string name="settings_default_hint">Android picks one manager to fill passwords in apps and the browser. These screens belong to the system; Local Keys only fills while the vault is unlocked.</string>
+    <string name="settings_default_hint">Android picks one manager to fill passwords in apps and the browser. These screens belong to the system. With the vault locked, the fill list asks only for your fingerprint, right there.</string>
     <string name="settings_autofill">Autofill</string>
     <string name="settings_autofill_body">Fills username and password in the login fields of apps and websites, and offers to store new logins in the vault.</string>
     <string name="settings_credentials">Passwords and passkeys</string>

@@ -108,7 +108,7 @@ fun TrashScreen(
                 ListItem(
                     leadingContent = { KindAvatar(item.kind) },
                     headlineContent = {
-                        Text(item.name.ifBlank { stringResource(R.string.item_untitled) }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(LongText.head(item.name, LongText.NAME_SHOWN_MAX).ifBlank { stringResource(R.string.item_untitled) }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
                     supportingContent = {
                         Text(stringResource(R.string.trash_deleted_at, formatDate(item.deletedAt ?: 0)), maxLines = 1)

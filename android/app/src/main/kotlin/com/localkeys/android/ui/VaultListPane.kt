@@ -561,7 +561,7 @@ private fun ItemRow(
         },
         headlineContent = {
             Text(
-                text = item.name.ifBlank { stringResource(R.string.item_untitled) },
+                text = LongText.head(item.name, LongText.NAME_SHOWN_MAX).ifBlank { stringResource(R.string.item_untitled) },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Medium,
