@@ -5567,3 +5567,58 @@ fn deleting_an_attachment_forever_asks_for_confirmation_first() {
     wait_writes_in(&mut harness);
     assert!(!has_attachment(harness.state()), "confirmar exclui de vez");
 }
+
+/// "Novo cofre" num caminho que já existe não sobrescreve sozinho: pergunta "Replace it?" e só troca o arquivo
+/// depois do Replace explícito; Cancelar deixa tudo como estava.
+#[test]
+fn creating_a_vault_over_an_existing_file_asks_before_replacing() {
+    let mut app = app("create-exists", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("create-exists");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    let file = dir.join("cofre.tkeys");
+    std::fs::write(&file, b"VELHO").expect("arquivo existente");
+    app.path = file.display().to_string();
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    let fill = |harness: &mut Harness<'_, KeysApp>| {
+        harness.state_mut().new_master = "segredo".into();
+        harness.state_mut().new_confirm = "segredo".into();
+    };
+
+    fill(&mut harness);
+    harness.state_mut().create(&ctx);
+    harness.run_steps(2);
+    assert!(harness.state().job_label.is_none(), "nada começou");
+    assert!(harness.query_by_label_contains("already exists").is_some(), "a pergunta aparece");
+    assert_eq!(std::fs::read(&file).expect("arquivo"), b"VELHO", "o arquivo não foi tocado");
+    click_labelled_button(&mut harness, "Cancel");
+    assert!(harness.query_by_label_contains("already exists").is_none(), "cancelar fecha a pergunta");
+    assert_eq!(std::fs::read(&file).expect("arquivo"), b"VELHO", "cancelar não troca o arquivo");
+    assert!(harness.state().locked());
+
+    fill(&mut harness);
+    harness.state_mut().create(&ctx);
+    harness.run_steps(2);
+    click_labelled_button(&mut harness, "Replace");
+    wait_for_job(&mut harness);
+    assert!(!harness.state().locked(), "o cofre novo foi adotado");
+    assert_ne!(std::fs::read(&file).expect("arquivo"), b"VELHO", "o Replace trocou o arquivo");
+}
+
+/// Caminho que não existe: cria direto, sem pergunta.
+#[test]
+fn creating_a_vault_at_a_new_path_does_not_ask() {
+    let mut app = app("create-new", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("create-new");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("novo.tkeys").display().to_string();
+    app.new_master = "segredo".into();
+    app.new_confirm = "segredo".into();
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().create(&ctx);
+    wait_for_job(&mut harness);
+    assert!(!harness.state().locked());
+}

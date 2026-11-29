@@ -318,3 +318,5 @@ filter	All	Todos
 	Saving…	Guardando…
 	Quit without saving	Salir sin guardar
 	there is no vault file path to save to	no hay ruta del archivo de la bóveda donde guardar
+	A vault already exists at this path. Replace it?	Ya existe una bóveda en esta ruta. ¿Reemplazarla?
+	Replace	Reemplazar

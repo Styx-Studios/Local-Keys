@@ -1251,6 +1251,8 @@ struct KeysApp {
     trash_open: bool,
     /// "Excluir de vez" esperando o segundo clique (o `confirm()` do oficial).
     purge_ask: Option<String>,
+    /// "Novo cofre" achou um arquivo no caminho: espera o Replace/Cancelar.
+    create_replace_ask: bool,
     /// O anexo cujo "excluir de vez" espera a confirmação (diálogo de anexos).
     att_purge_ask: Option<String>,
     // onda 23 — export em claro
@@ -1460,6 +1462,7 @@ impl KeysApp {
             delete_ask: None,
             trash_open: false,
             purge_ask: None,
+            create_replace_ask: false,
             att_purge_ask: None,
             export_open: false,
             export_kind: ExportKind::Json,
@@ -1900,6 +1903,17 @@ impl KeysApp {
             self.err = Some(tr("the passwords do not match").into());
             return;
         }
+        // Um arquivo que já existe não é sobrescrito sem a pessoa dizer que quer (o "Replace" do diálogo).
+        if std::path::Path::new(self.path.trim()).exists() {
+            self.create_replace_ask = true;
+            return;
+        }
+        self.start_create(ctx);
+    }
+
+    /// Cria o cofre novo no caminho (já validado e, se existia um arquivo ali, já confirmado).
+    fn start_create(&mut self, ctx: &egui::Context) {
+        self.create_replace_ask = false;
         let password = Zeroizing::new(std::mem::take(&mut self.new_master));
         self.new_confirm.clear();
         // O cofre novo pode ser gravado no MESMO caminho de uma gravação que ainda está na fila (trancou com o
@@ -4039,6 +4053,36 @@ impl KeysApp {
         }
     }
 
+    /// "Novo cofre" por cima de um arquivo que já existe: só troca depois do Replace.
+    fn create_replace_modal(&mut self, ctx: &egui::Context) {
+        if !self.create_replace_ask {
+            return;
+        }
+        let mut replace = false;
+        let mut cancel = false;
+        let resp = egui::Modal::new(egui::Id::unique("create-replace")).frame(modal_frame(ctx)).show(ctx, |ui| {
+            begin_dialog(ui);
+            dialog_width(ui, 320.0);
+            ui.heading(tr("New vault"));
+            ui.add_space(8.0);
+            ui.label(tr("A vault already exists at this path. Replace it?"));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if pill_danger(ui, tr("Replace")).clicked() {
+                    replace = true;
+                }
+                if pill(ui, tr("Cancel"), false).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if replace {
+            self.start_create(ctx);
+        } else if cancel || self.modal_should_close(ctx, &resp) {
+            self.create_replace_ask = false;
+        }
+    }
+
     /// Confirmação da exclusão (vai pra lixeira, mas não sem querer).
     fn delete_modal(&mut self, ctx: &egui::Context) {
         let Some((id, name)) = self.delete_ask.clone() else {
@@ -5326,6 +5370,7 @@ impl KeysApp {
         self.new_kind_modal(ctx);
         self.form_modal(ctx);
         self.delete_modal(ctx);
+        self.create_replace_modal(ctx);
         self.batch_delete_modal(ctx);
         self.import_modal(ctx);
         self.report_modal(ctx);

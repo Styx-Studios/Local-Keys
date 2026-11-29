@@ -318,3 +318,5 @@ filter	All	Todos
 	Saving…	Salvando…
 	Quit without saving	Sair sem salvar
 	there is no vault file path to save to	não há caminho do arquivo do cofre para salvar
+	A vault already exists at this path. Replace it?	Já existe um cofre neste caminho. Substituir?
+	Replace	Substituir
