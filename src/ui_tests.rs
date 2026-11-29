@@ -5400,3 +5400,55 @@ fn the_saving_status_shows_only_for_a_slow_write_and_goes_away() {
     harness.run_steps(2);
     assert!(harness.query_by_label("Saving…").is_none(), "terminou: o status some");
 }
+
+/// O último quadro mandou `ViewportCommand::Close`?
+fn close_sent(harness: &Harness<'_, KeysApp>) -> bool {
+    harness
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .is_some_and(|viewport| viewport.commands.iter().any(|command| matches!(command, egui::ViewportCommand::Close)))
+}
+
+/// Sair com o save final falhando não é silencioso: a janela NÃO fecha, o aviso de não salvo aparece com o
+/// "Quit without saving" — fechar sem salvar é escolha explícita.
+#[test]
+fn quitting_with_a_failed_final_save_stays_open_and_offers_quit_without_saving() {
+    let mut app = unlocked("quit-fail", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("quit-fail");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let original = vault_read_only(Path::new(&app.path));
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    wait_writes_in(&mut harness);
+    harness.state().quit.store(true, std::sync::atomic::Ordering::Relaxed);
+    harness.step();
+    assert!(!close_sent(&harness), "o fechamento foi cancelado");
+    assert!(harness.state().is_dirty());
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Unsaved changes").is_some(), "o aviso aparece");
+    click_labelled_button(&mut harness, "Quit without saving");
+    harness.step();
+    assert!(close_sent(&harness), "a escolha explícita fecha");
+    // Libera o arquivo para o `Drop` do app não deixar a pasta de teste presa.
+    vault_writable(Path::new(&harness.state().path), original);
+}
+
+/// Sem pendência, "Sair" fecha na hora.
+#[test]
+fn quitting_with_a_clean_vault_closes() {
+    let mut app = unlocked("quit-clean", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("quit-clean");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state().quit.store(true, std::sync::atomic::Ordering::Relaxed);
+    harness.step();
+    assert!(close_sent(&harness));
+}

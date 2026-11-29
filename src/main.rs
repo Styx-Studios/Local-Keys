@@ -1342,6 +1342,10 @@ struct KeysApp {
     session_epoch: u64,
     /// O último erro de GRAVAÇÃO do cofre (o "Save" de tentar de novo na linha do erro), separado dos outros.
     save_err: Option<String>,
+    /// O fechamento foi cancelado porque o save final falhou: o aviso oferece "Quit without saving".
+    quit_blocked: bool,
+    /// A pessoa escolheu fechar sem salvar.
+    force_quit: bool,
     /// Desde quando há gravação em andamento (o status "Saving…" só aparece depois de um tempo).
     write_started: Option<std::time::Instant>,
     /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
@@ -1497,6 +1501,8 @@ impl KeysApp {
             saved_version: 0,
             session_epoch: 0,
             save_err: None,
+            quit_blocked: false,
+            force_quit: false,
             write_started: None,
             app_ctx: egui::Context::default(),
             #[cfg(windows)]
@@ -5142,10 +5148,18 @@ impl KeysApp {
             }
         }
 
-        // "Sair" da bandeja: encerra pelo caminho limpo, com a janela visível.
-        if self.quit.load(Ordering::Relaxed) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
+        // "Sair" da bandeja (ou o X, onde não há bandeja): encerra pelo caminho limpo, com a janela visível. Antes
+        // de fechar a gravação é feita AGORA: se o cofre continua sujo, o fechamento é cancelado e o aviso de não
+        // salvo oferece "Quit without saving" — perder a edição é escolha explícita, não efeito colateral.
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if self.quit.load(Ordering::Relaxed) || close_requested {
+            if self.force_quit || self.flush_saves() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit.store(false, Ordering::Relaxed);
+            self.quit_blocked = true;
         }
 
         self.updater.tick(ctx);
@@ -5583,10 +5597,18 @@ impl KeysApp {
         if let Some(save_error) = self.save_err.clone().filter(|_| self.is_dirty()) {
             ui.label(egui::RichText::new(tr("Unsaved changes")).strong().color(skin.danger));
             ui.label(egui::RichText::new(save_error).small().color(skin.danger));
-            if self.write_wait.is_none() && pill(ui, tr("Save"), true).clicked() {
-                self.request_save();
-            }
+            ui.horizontal(|ui| {
+                if self.write_wait.is_none() && pill(ui, tr("Save"), true).clicked() {
+                    self.request_save();
+                }
+                if self.quit_blocked && pill(ui, tr("Quit without saving"), false).clicked() {
+                    self.force_quit = true;
+                    self.quit.store(true, Ordering::Relaxed);
+                }
+            });
             ui.add_space(6.0);
+        } else {
+            self.quit_blocked = false;
         }
         // "Saving…" só quando a gravação demora: sem isso, a de cofre pequeno piscaria a cada edição.
         let writing = self.save_busy_now();
