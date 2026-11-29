@@ -5419,6 +5419,7 @@ fn quitting_with_a_failed_final_save_stays_open_and_offers_quit_without_saving()
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     app.path = dir.join("cofre.tkeys").display().to_string();
     persist_now(&mut app);
+    let antes = std::fs::read(&app.path).expect("cofre em disco");
     let original = vault_read_only(Path::new(&app.path));
     let a = item_id(&app, "account.matrix.org");
     let mut harness = harness(app);
@@ -5434,8 +5435,11 @@ fn quitting_with_a_failed_final_save_stays_open_and_offers_quit_without_saving()
     click_labelled_button(&mut harness, "Quit without saving");
     harness.step();
     assert!(close_sent(&harness), "a escolha explícita fecha");
-    // Libera o arquivo para o `Drop` do app não deixar a pasta de teste presa.
-    vault_writable(Path::new(&harness.state().path), original);
+    // Com o arquivo gravável de novo um write do `Drop` teria sucesso: "sair sem salvar" não pode gravar.
+    let path = harness.state().path.clone();
+    vault_writable(Path::new(&path), original);
+    drop(harness);
+    assert_eq!(std::fs::read(&path).expect("cofre em disco"), antes, "o Drop não gravou depois de sair sem salvar");
 }
 
 /// Sem pendência, "Sair" fecha na hora.

@@ -5417,7 +5417,10 @@ impl Drop for KeysApp {
     /// morto no meio da gravação deixa o `.tkeys` antigo intacto (e, no máximo, um `.tmp` órfão) — nunca um
     /// cofre pela metade.
     fn drop(&mut self) {
-        self.flush_saves();
+        // "Quit without saving" é escolha explícita: o último save não roda de novo por baixo dela.
+        if !self.force_quit {
+            self.flush_saves();
+        }
     }
 }
 
