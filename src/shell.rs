@@ -195,7 +195,7 @@ impl KeysApp {
         match id {
             "vault.unlock" => self.unlock(ctx),
             "vault.add" => self.new_kind_open = true,
-            "vault.lock" => self.lock(),
+            "vault.lock" => self.request_lock(),
             "vault.import" => {
                 self.import_open = true;
                 self.reveal_import = false;
