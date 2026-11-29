@@ -5538,3 +5538,32 @@ fn an_edit_without_a_vault_path_is_an_error_not_a_silent_dirty_state() {
     assert!(!app.is_dirty(), "nada ficou pendente");
     assert_eq!(item_by_id(&app, &a)["favorite"], serde_json::Value::Bool(false), "a memória não mudou");
 }
+
+/// Excluir um anexo "de vez" da lixeira dele pede Confirmar/Cancelar antes (como o "Delete forever" de um item).
+#[test]
+fn deleting_an_attachment_forever_asks_for_confirmation_first() {
+    let mut app = app("att-purge", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("att-purge");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    let mut raw: serde_json::Value = serde_json::from_str(crate::vault::EMPTY_VAULT).expect("cofre vazio");
+    crate::vault::add_login(&mut raw, crate::vault::LoginForm { name: "Intranet", username: "joao", password: "x", totp: "", url: "", notes: "" });
+    raw["items"][0]["attachments"] = serde_json::json!([{ "id": "a3", "name": "velho.pdf", "size": 4096, "deletedAt": 10 }]);
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    app.adopt(crate::crypto::test_session(), raw);
+    let id = item_id(&app, "Intranet");
+    app.attach_item = Some(id.clone());
+    let mut harness = harness(app);
+    harness.run_steps(3);
+    let has_attachment = |app: &KeysApp| item_by_id(app, &id)["attachments"].as_array().is_some_and(|list| list.iter().any(|a| a["id"] == "a3"));
+
+    click_labelled_button(&mut harness, "Delete forever");
+    assert!(has_attachment(harness.state()), "o primeiro clique só pergunta");
+    assert!(harness.query_by_label("Confirm").is_some(), "a confirmação aparece");
+    click_labelled_button(&mut harness, "Cancel");
+    assert!(has_attachment(harness.state()), "cancelar não exclui");
+    assert!(harness.query_by_label("Confirm").is_none(), "a pergunta some");
+    click_labelled_button(&mut harness, "Delete forever");
+    click_labelled_button(&mut harness, "Confirm");
+    wait_writes_in(&mut harness);
+    assert!(!has_attachment(harness.state()), "confirmar exclui de vez");
+}

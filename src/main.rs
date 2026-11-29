@@ -1251,6 +1251,8 @@ struct KeysApp {
     trash_open: bool,
     /// "Excluir de vez" esperando o segundo clique (o `confirm()` do oficial).
     purge_ask: Option<String>,
+    /// O anexo cujo "excluir de vez" espera a confirmação (diálogo de anexos).
+    att_purge_ask: Option<String>,
     // onda 23 — export em claro
     export_open: bool,
     export_kind: ExportKind,
@@ -1458,6 +1460,7 @@ impl KeysApp {
             delete_ask: None,
             trash_open: false,
             purge_ask: None,
+            att_purge_ask: None,
             export_open: false,
             export_kind: ExportKind::Json,
             export_path: String::new(),
@@ -1700,6 +1703,7 @@ impl KeysApp {
         self.chg_new.clear();
         self.chg_confirm.clear();
         self.attach_item = None;
+        self.att_purge_ask = None;
         self.attach_path.clear();
         self.attach_queue.clear();
         self.attach_warn = None;
@@ -4338,6 +4342,8 @@ impl KeysApp {
         let mut del: Option<String> = None;
         let mut restore: Option<String> = None;
         let mut del_forever: Option<String> = None;
+        let mut ask: Option<String> = None;
+        let keep_ask = self.att_purge_ask.clone();
         let resp = egui::Modal::new(egui::Id::unique("attachments")).frame(modal_frame(ctx)).show(ctx, |ui| {
             begin_dialog(ui);
             dialog_width(ui, 380.0);
@@ -4390,13 +4396,35 @@ impl KeysApp {
                         + ui.spacing().interact_size.x * 2.0
                         + ui.spacing().item_spacing.x * 3.0
                         + 8.0;
+                    // Excluir de vez pergunta antes (o mesmo padrão do "Delete forever" de um item da lixeira).
+                    let asking = keep_ask.as_deref() == Some(att_id.as_str());
+                    let actions_width = if asking {
+                        actions_width.max(
+                            text_width(ui, tr("Confirm"), egui::TextStyle::Body)
+                                + text_width(ui, tr("Cancel"), egui::TextStyle::Body)
+                                + ui.spacing().interact_size.x * 2.0
+                                + ui.spacing().item_spacing.x * 3.0
+                                + 8.0,
+                        )
+                    } else {
+                        actions_width
+                    };
                     attachment_row(ui, name, true, actions_width, |ui| {
+                        if asking {
+                            if ui.add_enabled_ui(ready, |ui| pill_danger(ui, tr("Confirm"))).inner.clicked() {
+                                del_forever = Some(att_id.clone());
+                            }
+                            if pill(ui, tr("Cancel"), false).clicked() {
+                                ask = Some(String::new());
+                            }
+                            return;
+                        }
                         ui.label(egui::RichText::new(size_text).small().weak());
                         if ui.add_enabled_ui(ready, |ui| ghost(ui, restore_label)).inner.clicked() {
                             restore = Some(att_id.clone());
                         }
                         if ui.add_enabled_ui(ready, |ui| craft_icons::ui::button(ui, Icon::Delete, tr("Delete forever"))).inner.clicked() {
-                            del_forever = Some(att_id.clone());
+                            ask = Some(att_id.clone());
                         }
                     });
                 }
@@ -4440,16 +4468,21 @@ impl KeysApp {
                 self.persist(next);
             }
         } else if let Some(att_id) = del_forever {
+            self.att_purge_ask = None;
             let Some(mut next) = self.raw.clone() else {
                 return;
             };
             if vault::delete_attachment_forever(&mut next, &item_id, &att_id) {
                 self.persist(next);
             }
+        } else if let Some(id) = ask {
+            // "" = cancelar o "excluir de vez" deste anexo.
+            self.att_purge_ask = if id.is_empty() { None } else { Some(id) };
         } else if add {
             self.add_attachment_from(&item_id, ctx);
         } else if close || self.modal_should_close(ctx, &resp) {
             self.attach_item = None;
+            self.att_purge_ask = None;
             self.attach_path.clear();
         }
     }
