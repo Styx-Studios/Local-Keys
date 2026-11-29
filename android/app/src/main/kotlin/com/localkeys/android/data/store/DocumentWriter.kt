@@ -40,12 +40,29 @@ sealed class DocumentWriteException(message: String, cause: Throwable?) : IOExce
  * (o "w" não truncou), tenta uma vez o "rwt" e, se ainda sobrar, acusa [DocumentWriteException.NotTruncated]
  * em vez de deixar bytes velhos no fim em silêncio.
  *
+ * Se todos os modos derem EBADF (provedor congelado em segundo plano), acorda o provedor com uma leitura e tenta
+ * mais uma rodada.
+ *
  * Devolve os bytes relidos (null se o provedor não deixou reler) para o chamador conferir que o arquivo reabre.
  */
 object DocumentWriter {
 
-    fun write(doc: DocumentIo, bytes: ByteArray): ByteArray? {
+    fun write(doc: DocumentIo, bytes: ByteArray, pause: (Long) -> Unit = Thread::sleep): ByteArray? {
         val failures = mutableListOf<Pair<String, Throwable>>()
+        writeRound(doc, bytes, failures)?.let { return it.value }
+        // Todos os modos deram EBADF: o descritor veio de um provedor que o sistema congelou ou matou em segundo
+        // plano (o OneDrive, quando o app dele não abre há tempo). Ler o documento acorda o provedor; depois de uma
+        // pausa curta, uma rodada nova pega descritores bons.
+        if (failures.all { (_, e) -> isBadDescriptor(e) }) {
+            readBack(doc)
+            pause(WAKE_PAUSE_MS)
+            writeRound(doc, bytes, failures)?.let { return it.value }
+        }
+        throw DocumentWriteException.Failed(failures)
+    }
+
+    /** Uma rodada "wt" → "w". Null = nenhum modo gravou (as falhas vão para [failures]). */
+    private fun writeRound(doc: DocumentIo, bytes: ByteArray, failures: MutableList<Pair<String, Throwable>>): Written? {
         for (mode in listOf("wt", "w")) {
             val error = attempt(doc, mode, bytes)
             if (error != null) {
@@ -53,11 +70,27 @@ object DocumentWriter {
                 continue
             }
             val back = readBack(doc)
-            if (back == null || back.size <= bytes.size) return back
-            return truncateRecovery(doc, bytes, back.size)
+            if (back == null || back.size <= bytes.size) return Written(back)
+            return Written(truncateRecovery(doc, bytes, back.size))
         }
-        throw DocumentWriteException.Failed(failures)
+        return null
     }
+
+    private class Written(val value: ByteArray?)
+
+    /** O EBADF ("Bad file descriptor"), em qualquer nível da cadeia de causas. */
+    private fun isBadDescriptor(e: Throwable): Boolean {
+        var current: Throwable? = e
+        var depth = 0
+        while (current != null && depth < 4) {
+            if (current.message?.contains("EBADF") == true) return true
+            current = current.cause?.takeIf { it !== current }
+            depth++
+        }
+        return false
+    }
+
+    private const val WAKE_PAUSE_MS = 700L
 
     /** O provedor deixou sobra: "rwt" é a última chance de truncar. */
     private fun truncateRecovery(doc: DocumentIo, bytes: ByteArray, found: Int): ByteArray? {

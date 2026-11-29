@@ -24,6 +24,8 @@ class DocumentWriterTest {
         val failWrite: Map<String, () -> Throwable> = emptyMap(),
         val nullStream: Set<String> = emptySet(),
         val unreadable: Boolean = false,
+        /** Quantas vezes cada modo ainda dá EBADF no write antes de passar a funcionar. */
+        val failWriteTimes: MutableMap<String, Int> = mutableMapOf(),
     ) : DocumentIo {
         var content: ByteArray = initial
         val opened = mutableListOf<String>()
@@ -33,9 +35,12 @@ class DocumentWriterTest {
             failOpen[mode]?.let { throw it() }
             if (mode in nullStream) return null
             if (mode in truncates) content = ByteArray(0)
+            val failsThisTime = (failWriteTimes[mode] ?: 0) > 0
+            if (failsThisTime) failWriteTimes[mode] = failWriteTimes.getValue(mode) - 1
             return object : OutputStream() {
                 var pos = 0
                 override fun write(b: Int) {
+                    if (failsThisTime) throw IOException("write failed: EBADF (Bad file descriptor)")
                     failWrite[mode]?.let { throw it() }
                     if (pos < content.size) content[pos] = b.toByte() else content += b.toByte()
                     pos++
@@ -138,6 +143,43 @@ class DocumentWriterTest {
             assertEquals(listOf("wt", "w"), e.attempts.map { it.first })
             assertTrue(e.message!!.contains("no wt"))
             assertTrue(e.message!!.contains("EBADF"))
+        }
+    }
+
+    @Test
+    fun `EBADF in every mode wakes the provider and retries one round`() {
+        // O print do João: "wt" e "w" com EBADF, provedor do OneDrive congelado. Depois de acordar, grava.
+        val doc = FakeDoc(oldLonger, failWriteTimes = mutableMapOf("wt" to 1, "w" to 1))
+        val pauses = mutableListOf<Long>()
+        val back = DocumentWriter.write(doc, newBytes) { pauses += it }
+        assertArrayEquals(newBytes, back)
+        assertEquals(listOf("wt", "w", "wt"), doc.opened)
+        assertEquals(1, pauses.size)
+    }
+
+    @Test
+    fun `EBADF that persists after the retry reports all four attempts`() {
+        val doc = FakeDoc(oldLonger, failWriteTimes = mutableMapOf("wt" to 9, "w" to 9))
+        try {
+            DocumentWriter.write(doc, newBytes) {}
+            fail("devia falhar")
+        } catch (e: DocumentWriteException.Failed) {
+            assertEquals(listOf("wt", "w", "wt", "w"), e.attempts.map { it.first })
+        }
+    }
+
+    @Test
+    fun `failure that is not all EBADF does not retry`() {
+        val doc = FakeDoc(
+            ByteArray(0),
+            failOpen = mapOf("wt" to { UnsupportedOperationException("no wt") }),
+            failWrite = mapOf("w" to { IOException("write failed: EBADF (Bad file descriptor)") }),
+        )
+        try {
+            DocumentWriter.write(doc, newBytes) { fail("não devia pausar") }
+            fail("devia falhar")
+        } catch (e: DocumentWriteException.Failed) {
+            assertEquals(listOf("wt", "w"), doc.opened)
         }
     }
 
