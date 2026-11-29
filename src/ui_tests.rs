@@ -5348,3 +5348,55 @@ fn edits_are_refused_while_the_master_password_change_runs() {
     assert_eq!(item_by_id(&app, &a)["favorite"], serde_json::Value::Bool(false), "a memória não mudou");
     assert!(app.err.is_some(), "a recusa tem aviso");
 }
+
+/// O erro do save falhado some da tela quando outra ação limpa o `err`, mas a mudança continua só na memória:
+/// o aviso "Unsaved changes" com o "Save" de tentar de novo fica enquanto o cofre estiver sujo.
+#[test]
+fn the_unsaved_banner_stays_while_dirty_even_after_the_error_line_is_cleared() {
+    let mut app = unlocked("unsaved-banner", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("unsaved-banner");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let original = vault_read_only(Path::new(&app.path));
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    wait_writes_in(&mut harness);
+    assert!(harness.state().is_dirty());
+    harness.state_mut().err = None;
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Unsaved changes").is_some(), "o aviso continua sem o `err`");
+    vault_writable(Path::new(&harness.state().path), original);
+    click_labelled_button(&mut harness, "Save");
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().is_dirty(), "o Save do aviso grava");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Unsaved changes").is_none(), "gravou: o aviso some");
+}
+
+/// "Saving…" só aparece quando a gravação demora (mais de ~300 ms) e some sozinho quando ela termina.
+#[test]
+fn the_saving_status_shows_only_for_a_slow_write_and_goes_away() {
+    let mut app = unlocked("saving-status", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("saving-status");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().toggle_favorite(&a);
+    run_until_held(&mut harness);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Saving…").is_none(), "gravação rápida não pisca o status");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Saving…").is_some(), "gravação lenta mostra o status");
+    hold.release();
+    wait_writes_in(&mut harness);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Saving…").is_none(), "terminou: o status some");
+}

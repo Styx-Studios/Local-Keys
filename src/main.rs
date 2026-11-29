@@ -1342,6 +1342,8 @@ struct KeysApp {
     session_epoch: u64,
     /// O último erro de GRAVAÇÃO do cofre (o "Save" de tentar de novo na linha do erro), separado dos outros.
     save_err: Option<String>,
+    /// Desde quando há gravação em andamento (o status "Saving…" só aparece depois de um tempo).
+    write_started: Option<std::time::Instant>,
     /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
     app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
@@ -1495,6 +1497,7 @@ impl KeysApp {
             saved_version: 0,
             session_epoch: 0,
             save_err: None,
+            write_started: None,
             app_ctx: egui::Context::default(),
             #[cfg(windows)]
             _tray: None,
@@ -2159,6 +2162,10 @@ impl KeysApp {
     /// Há gravação pedida que ainda não chegou ao disco? (os testes esperam por isto)
     #[cfg(test)]
     pub(crate) fn save_busy(&self) -> bool {
+        self.save_busy_now()
+    }
+
+    fn save_busy_now(&self) -> bool {
         self.inflight_write.is_some() || self.writer.is_busy() || !self.write_queue.is_empty()
     }
 
@@ -5571,12 +5578,31 @@ impl KeysApp {
         }
         ui.add_space(6.0);
 
-        if let Some(e) = &self.err {
-            ui.label(egui::RichText::new(format!("{}: {e}", tr("Error"))).color(skin.danger));
-            // A gravação do cofre falhou e a mudança continua só na memória: a pessoa tenta de novo daqui.
-            if self.save_err.is_some() && self.is_dirty() && self.write_wait.is_none() && pill(ui, tr("Save"), true).clicked() {
+        // A gravação do cofre falhou e a mudança continua só na memória: o aviso fica enquanto o cofre estiver
+        // sujo (independe do `err`, que outras ações limpam) e a pessoa tenta de novo daqui.
+        if let Some(save_error) = self.save_err.clone().filter(|_| self.is_dirty()) {
+            ui.label(egui::RichText::new(tr("Unsaved changes")).strong().color(skin.danger));
+            ui.label(egui::RichText::new(save_error).small().color(skin.danger));
+            if self.write_wait.is_none() && pill(ui, tr("Save"), true).clicked() {
                 self.request_save();
             }
+            ui.add_space(6.0);
+        }
+        // "Saving…" só quando a gravação demora: sem isso, a de cofre pequeno piscaria a cada edição.
+        let writing = self.save_busy_now();
+        if writing {
+            let since = *self.write_started.get_or_insert_with(std::time::Instant::now);
+            let wait = std::time::Duration::from_millis(300);
+            if since.elapsed() >= wait {
+                ui.label(egui::RichText::new(tr("Saving…")).small().weak());
+            } else {
+                ctx.request_repaint_after(wait.saturating_sub(since.elapsed()));
+            }
+        } else {
+            self.write_started = None;
+        }
+        if let Some(e) = &self.err {
+            ui.label(egui::RichText::new(format!("{}: {e}", tr("Error"))).color(skin.danger));
             ui.add_space(6.0);
         }
 
