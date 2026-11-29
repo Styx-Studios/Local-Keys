@@ -267,19 +267,26 @@ fn wait_writes_in(harness: &mut Harness<'_, KeysApp>) {
     harness.run_steps(1);
 }
 
-/// Põe o arquivo do cofre só leitura (a substituição atômica do save falha) e devolve as permissões
+/// What [`vault_read_only`] locks so the atomic replace fails: on Windows the vault file itself (a read-only
+/// target refuses the rename); on Unix the rename ignores the target's mode, so the vault's folder is locked.
+fn write_lock_target(path: &Path) -> &Path {
+    if cfg!(unix) { path.parent().expect("pasta do cofre") } else { path }
+}
+
+/// Faz a gravação do cofre falhar (a substituição atômica do save é recusada) e devolve as permissões
 /// originais, para restaurar quando o teste quiser a gravação de novo.
 fn vault_read_only(path: &Path) -> std::fs::Permissions {
-    let original = std::fs::metadata(path).expect("metadata do cofre").permissions();
+    let target = write_lock_target(path);
+    let original = std::fs::metadata(target).expect("metadata do alvo").permissions();
     let mut read_only = original.clone();
     read_only.set_readonly(true);
-    std::fs::set_permissions(path, read_only).expect("arquivo só leitura");
+    std::fs::set_permissions(target, read_only).expect("alvo só leitura");
     original
 }
 
 /// Restaura as permissões que o [`vault_read_only`] devolveu.
 fn vault_writable(path: &Path, original: std::fs::Permissions) {
-    std::fs::set_permissions(path, original).expect("arquivo de novo gravável");
+    std::fs::set_permissions(write_lock_target(path), original).expect("alvo de novo gravável");
 }
 
 /// Espera o job (thread real) terminar e drena o resultado, com prazo — o job acorda a UI com `request_repaint`.
