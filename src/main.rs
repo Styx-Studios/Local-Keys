@@ -20,6 +20,8 @@ mod jobs;
 mod pickers;
 mod prefs;
 mod qr;
+// A gravação do cofre fora da thread da interface (item 5): um save por vez, sem segredo na thread.
+mod save;
 // O modelo de seleção da lista (unidade 5, peça 2): a tela usa o estado e a barra em `selection_ui.rs`.
 mod selection;
 mod selection_ui;
@@ -414,8 +416,8 @@ fn cursor_do_fim(ctx: &egui::Context, id: egui::Id, cru_len: usize, novo_len: us
     }
 }
 
-/// Lê o `.tkeys` do caminho e confere que abre com a chave da sessão e parseia como cofre — o "conferir
-/// que a cópia abre" do pedido 022 fase D.
+/// Lê o `.tkeys` do caminho e confere que abre com a chave da sessão e parseia como cofre.
+#[cfg(test)]
 fn copia_abre(session: &crypto::SessionKey, path: &std::path::Path) -> bool {
     std::fs::read(path).is_ok_and(|file| {
         crypto::open_with_key(&session.key_bytes(), &file).is_ok_and(|(plain, _)| serde_json::from_slice::<serde_json::Value>(&plain).is_ok())
@@ -507,6 +509,19 @@ struct MergePlan {
     merged: serde_json::Value,
     /// O resumo que a tela mostra.
     summary: merge_other::MergeSummary,
+}
+
+/// O que espera o resultado de uma gravação ESPECIAL (não é o save do cofre aberto): a ordem é uma só por
+/// vez, e cada uma tem um efeito diferente quando termina.
+enum WriteWait {
+    /// Trocar a senha mestra: o arquivo já recifrado com a senha nova. No ok, tranca — a sessão em memória
+    /// foi derivada do salt antigo e um save reescreveria o cofre com a senha velha.
+    Rekey,
+    /// Sincronizar com outra cópia: as duas cópias com o cofre juntado. No ok, adota o resultado do plano.
+    Sync,
+    /// "Salvar cópia em pasta sincronizada": no ok, o arquivo novo passa a ser o cofre em uso. `version` é a
+    /// versão da memória retratada (edição feita durante a gravação ainda conta como suja).
+    Carry { destino: PathBuf, version: u64 },
 }
 
 impl ExportKind {
@@ -1310,6 +1325,25 @@ struct KeysApp {
     /// Geração do job em andamento: o resultado só é aplicado se veio desta geração (um resultado de job cancelado
     /// é descartado em vez de reabrir um diálogo).
     job_generation: u64,
+    /// Gravação do cofre FORA da thread da interface (item 5): um pedido por vez, o resultado volta por canal.
+    writer: save::Writer,
+    /// A gravação que está na thread agora (`None` = nada em andamento).
+    inflight_write: Option<save::Tag>,
+    /// Gravações esperando a vez, na ordem. O retrato do cofre é sempre o mais novo (os antigos que ainda não
+    /// saíram são substituídos); as ordens especiais nunca se misturam entre si.
+    write_queue: std::collections::VecDeque<(save::Write, save::Tag)>,
+    /// A ordem especial em andamento/na fila (trocar senha, sincronizar, copiar) e o efeito do resultado.
+    write_wait: Option<WriteWait>,
+    /// Versão da memória e versão que está no disco: `!=` = cofre sujo (mudança ainda não gravada).
+    state_version: u64,
+    saved_version: u64,
+    /// A "época" da sessão do cofre: muda ao trancar e ao adotar outro cofre, para o resultado de uma gravação
+    /// de um cofre anterior chegar e ser descartado.
+    session_epoch: u64,
+    /// O último erro de GRAVAÇÃO do cofre (o "Save" de tentar de novo na linha do erro), separado dos outros.
+    save_err: Option<String>,
+    /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
+    app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
     #[cfg(windows)]
     _tray: Option<TrayIcon>,
@@ -1453,6 +1487,15 @@ impl KeysApp {
             job_rx: None,
             job_label: None,
             job_generation: 0,
+            writer: save::Writer::new(),
+            inflight_write: None,
+            write_queue: std::collections::VecDeque::new(),
+            write_wait: None,
+            state_version: 0,
+            saved_version: 0,
+            session_epoch: 0,
+            save_err: None,
+            app_ctx: egui::Context::default(),
             #[cfg(windows)]
             _tray: None,
             quit: Arc::new(AtomicBool::new(false)),
@@ -1551,6 +1594,15 @@ impl KeysApp {
         self.last_picked_dir = Some(dir.to_path_buf());
     }
 
+    /// Os testes apontam o atualizador para um arquivo de escolhas deles (o `Updater` não é `Default`, e a
+    /// troca não pode mover o campo com o `Drop` do app vivo).
+    #[cfg(test)]
+    pub(crate) fn pin_updater_for_test(&mut self, pins: PathBuf) {
+        let fresh = craft_update::updater::Updater::new(&craft_update::suite::LOCALKEYS, CURRENT_VERSION);
+        let old = std::mem::replace(&mut self.updater, fresh);
+        self.updater = old.with_pins_path(pins);
+    }
+
     /// Tranca: apaga a sessão (Drop → Zeroizing limpa a chave) e o vault em
     /// claro da memória. Ordem session → raw, como no oficial.
     fn lock(&mut self) {
@@ -1560,6 +1612,15 @@ impl KeysApp {
             self.job_generation = self.job_generation.wrapping_add(1);
             self.job_label = None;
         }
+        // A gravação em curso NÃO é cancelada: o retrato é só o cofre, e a cópia de escrita da chave que viajou
+        // com ele se apaga sozinha depois de selar (a sessão da interface sai AGORA). O resultado tardio é
+        // ignorado aqui; o retrato que esperava a vez segue para a thread, para a última edição não se perder.
+        self.inflight_write = None;
+        self.state_version = 0;
+        self.saved_version = 0;
+        self.session_epoch = self.session_epoch.wrapping_add(1);
+        self.save_err = None;
+        self.write_wait = None;
         self.session = None;
         self.raw = None;
         self.items.clear();
@@ -1657,6 +1718,14 @@ impl KeysApp {
         self.folder_filter = self.prefs.folder.clone().filter(|id| vault::folders(&raw).iter().any(|folder| &folder.id == id));
         self.raw = Some(raw);
         self.session = Some(session);
+        // Cofre recém-aberto: memória e arquivo estão iguais. A época muda para um resultado de gravação de um
+        // cofre anterior (que ainda pode estar na thread) não marcar ESTE como salvo.
+        self.session_epoch = self.session_epoch.wrapping_add(1);
+        self.state_version = 0;
+        self.saved_version = 0;
+        self.inflight_write = None;
+        self.save_err = None;
+        self.write_wait = None;
         self.err = None;
         self.master.clear();
         self.new_master.clear();
@@ -1804,50 +1873,282 @@ impl KeysApp {
         }
         let password = Zeroizing::new(std::mem::take(&mut self.new_master));
         self.new_confirm.clear();
+        // O cofre novo pode ser gravado no MESMO caminho de uma gravação que ainda está na fila (trancou com o
+        // save em curso e criou outro ali): espera a fila — nada de dois escritores no mesmo arquivo.
+        self.flush_saves();
         let quick = self.quick_unlock;
         let path = self.path.trim().to_string();
         self.start_job(ctx, tr("working…"), Job::Create { path, password, quick });
     }
 
-    /// Cifra + grava um novo estado do vault. Se o salvamento falhar, o raw em
-    /// memória NÃO muda — memória e disco nunca divergem. Devolve ok/falha.
+    /// Aplica `next` na memória AGORA e pede a gravação fora da thread da interface (item 5). Devolve `true`
+    /// quando o cofre aberto aceitou o retrato (há sessão); o resultado da GRAVAÇÃO chega depois, no
+    /// `poll_writes`: deu certo, o cofre fica "salvo"; falhou, o erro vai para a tela e o cofre continua sujo
+    /// (a mudança não se perde — memória e disco podem divergir até o próximo save).
     fn persist(&mut self, next: serde_json::Value) -> bool {
-        let bytes = match serde_json::to_vec(&next) {
-            Ok(b) => b,
-            Err(e) => {
-                self.err = Some(e.to_string());
-                return false;
-            }
+        if self.session.is_none() {
+            return false;
+        }
+        self.items = vault::items_view(&next);
+        // A lista pode ter mudado (o ★ com o filtro "Favoritos" ligado, pasta/tipo trocados): a seleção é da
+        // lista VISÍVEL, então item marcado que saiu da tela sai junto.
+        self.prune_selection();
+        self.raw = Some(next);
+        self.state_version = self.state_version.wrapping_add(1);
+        #[cfg(test)]
+        {
+            self.persist_count += 1;
+        }
+        self.request_save();
+        true
+    }
+
+    /// O cofre em memória tem mudança ainda não gravada?
+    fn is_dirty(&self) -> bool {
+        self.saved_version != self.state_version
+    }
+
+    /// Pede o retrato do cofre AGORA para a thread de gravação. O retrato é o `raw` deste instante: uma edição
+    /// feita durante a gravação é outra versão, que espera a vez (o pendente é sempre o mais novo). Com uma
+    /// ordem especial na fila o pedido espera — ela reescreve o arquivo por inteiro.
+    fn request_save(&mut self) {
+        if self.write_wait.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else {
+            return;
         };
-        let sealed = match self.session.as_ref().map(|s| s.seal(&bytes)) {
-            Some(Ok(file)) => file,
-            Some(Err(e)) => {
-                self.err = Some(e.to_string());
-                return false;
-            }
-            None => return false,
+        let Some(raw) = self.raw.clone() else {
+            return;
         };
-        match vault::atomic_write(std::path::Path::new(self.path.trim()), &sealed) {
-            Ok(()) => {
-                self.err = None;
-                // O tamanho guardado é o do arquivo que acabou de ser gravado: o aviso de anexo não faz `metadata`.
-                self.vault_bytes = sealed.len() as u64;
-                self.items = vault::items_view(&next);
-                // A lista pode ter mudado (o ★ com o filtro "Favoritos" ligado, pasta/tipo trocados): a seleção é da
-                // lista VISÍVEL, então item marcado que saiu da tela sai junto.
-                self.prune_selection();
-                self.raw = Some(next);
-                #[cfg(test)]
-                {
-                    self.persist_count += 1;
+        let path = PathBuf::from(self.path.trim());
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        // Os retratos que ainda não saíram são versões antigas desta: sai só o mais novo.
+        self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Snapshot { .. }));
+        let tag = save::Tag::Snapshot { epoch: self.session_epoch, version: self.state_version };
+        self.write_queue
+            .push_back((save::Write { body: save::Body::Vault { raw, key: session.save_key() }, targets: vec![path], verify: false }, tag));
+        self.pump_writes();
+    }
+
+    /// Enfileira uma gravação ESPECIAL (trocar senha, sincronizar, copiar). Uma por vez, por contrato: o
+    /// `write_wait` já diz qual é.
+    fn enqueue_special(&mut self, write: save::Write, wait: WriteWait) {
+        // O retrato pendente é mais antigo do que o que esta ordem grava: não precisa sair.
+        self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Snapshot { .. }));
+        self.write_queue.push_back((write, save::Tag::Special));
+        self.write_wait = Some(wait);
+        self.pump_writes();
+    }
+
+    /// Manda o próximo pedido para a thread (se não há nenhum em andamento).
+    fn pump_writes(&mut self) {
+        // `inflight_write` pode ter sido zerado no trancar com a thread ainda gravando: o `Writer` é quem diz
+        // se há pedido na mão.
+        while self.inflight_write.is_none() && !self.writer.is_busy() {
+            let Some((write, tag)) = self.write_queue.pop_front() else {
+                return;
+            };
+            let ctx = self.app_ctx.clone();
+            match self.writer.start(write, tag, ctx) {
+                Ok(()) => self.inflight_write = Some(tag),
+                Err(error) => {
+                    // Sem thread não há gravação: o erro vai para a tela como uma falha do save.
+                    self.on_write_done(save::Done { tag, result: Err(error) });
+                    return;
                 }
-                true
-            }
-            Err(e) => {
-                self.err = Some(e);
-                false
             }
         }
+    }
+
+    /// Drena o resultado da gravação no início do quadro e segue a fila.
+    fn poll_writes(&mut self) {
+        if let Some(done) = self.writer.poll() {
+            let expected = self.inflight_write == Some(done.tag);
+            self.inflight_write = None;
+            if expected {
+                self.on_write_done(done);
+            }
+        }
+        self.pump_writes();
+    }
+
+    /// O resultado de uma gravação. Save do cofre aberto: "salvo" só até a versão retratada — edição feita
+    /// durante a gravação mantém o cofre sujo e um save novo segue, na ordem. Ordem especial: o efeito dela
+    /// (trancar, adotar o juntado, trocar o caminho) só com o resultado ok.
+    fn on_write_done(&mut self, done: save::Done) {
+        match done.tag {
+            save::Tag::Snapshot { epoch, version } => {
+                // Gravação de um cofre que já foi trancado/trocado: o arquivo é dele, o estado daqui não é.
+                if epoch != self.session_epoch {
+                    return;
+                }
+                match done.result {
+                    Ok(size) => {
+                        // O tamanho guardado é o do arquivo que acabou de ser gravado: o aviso de anexo não faz `metadata`.
+                        self.vault_bytes = size;
+                        self.saved_version = self.saved_version.max(version);
+                        if self.err.as_deref() == self.save_err.as_deref() {
+                            self.err = None;
+                        }
+                        self.save_err = None;
+                        // Edição feita durante a gravação: o retrato dela espera a vez.
+                        if self.is_dirty() && self.session.is_some() && self.write_wait.is_none() {
+                            self.request_save();
+                        }
+                    }
+                    Err(error) => {
+                        self.save_err = Some(error.clone());
+                        self.err = Some(error);
+                    }
+                }
+            }
+            save::Tag::Special => {
+                let Some(wait) = self.write_wait.take() else {
+                    return;
+                };
+                match wait {
+                    WriteWait::Rekey => match done.result {
+                        Ok(size) => {
+                            let path = self.path.trim().to_string();
+                            self.vault_bytes = size;
+                            // A sessão em memória foi derivada do salt ANTIGO: trancar força o destrancar com
+                            // a senha nova (como no oficial).
+                            self.lock();
+                            // A chave do keyring foi derivada do salt antigo.
+                            invalidate_quick_key(&path);
+                            self.quick_ativa = false;
+                            self.err = None;
+                            let msg = tr("master password changed").to_string();
+                            self.notice(msg);
+                        }
+                        // O arquivo não mudou: o cofre continua destrancado com a senha antiga.
+                        Err(error) => self.err = Some(error),
+                    },
+                    WriteWait::Sync => match done.result {
+                        Ok(size) => self.adopt_synced(size),
+                        Err(error) => self.err = Some(format!("{}: {error}", tr("could not write the copy"))),
+                    },
+                    WriteWait::Carry { destino, version } => match done.result {
+                        Ok(size) => {
+                            if self.session.is_none() {
+                                return;
+                            }
+                            self.err = None;
+                            self.vault_bytes = size;
+                            self.saved_version = self.saved_version.max(version);
+                            self.path = destino.display().to_string();
+                            remember_last_path(&self.state_file, &self.path);
+                            let msg = tr("copy checked — this file is the vault now").to_string();
+                            self.notice(msg);
+                        }
+                        Err(error) => self.err = Some(format!("{}: {error}", tr("could not write the copy"))),
+                    },
+                }
+                // Uma edição que ficou esperando a ordem especial (o `write_wait` barra os saves) segue agora, no
+                // caminho de sempre. Falha do save comum NÃO retenta sozinha — quem tenta é a pessoa.
+                if self.is_dirty() && self.session.is_some() && self.write_wait.is_none() {
+                    self.request_save();
+                }
+            }
+        }
+    }
+
+    /// Adota o cofre juntado da sincronização (as duas cópias já estão no disco com ele).
+    fn adopt_synced(&mut self, size: u64) {
+        let Some(plan) = self.sync_plan.take() else {
+            self.sync_open = false;
+            return;
+        };
+        if self.session.is_none() {
+            self.sync_open = false;
+            return;
+        }
+        // O cofre que está no disco é o juntado: a memória o adota e a versão zera (nada pendente).
+        self.err = None;
+        self.vault_bytes = size;
+        self.state_version = self.state_version.wrapping_add(1);
+        self.saved_version = self.state_version;
+        self.items = vault::items_view(&plan.merged);
+        self.raw = Some(plan.merged);
+        // A mescla pode apagar/mover itens: a seleção da lista antiga não vale para o resultado.
+        self.clear_selection();
+        // O cofre mesclado pode não ter mais a pasta do filtro (apagada na outra cópia): a lista cai em "Todas" e a
+        // preferência acompanha — como no Android —, em vez de ficar apontando para uma pasta que não existe.
+        let gone = self
+            .folder_filter
+            .as_deref()
+            .is_some_and(|id| !self.raw.as_ref().is_some_and(|raw| vault::folders(raw).iter().any(|folder| folder.id == id)));
+        if gone {
+            self.set_folder_filter(None);
+        }
+        self.sync_plan = None;
+        self.sync_open = false;
+        self.notice(tr("synced: both copies identical").to_string());
+    }
+
+    /// Grava AGORA, na própria thread da interface: o `flush_saves` do fechamento e o da troca de senha (o
+    /// disco precisa estar igual à memória antes de outra chave reescrever o arquivo).
+    fn write_now(&mut self) {
+        let (Some(session), Some(raw)) = (self.session.as_ref(), self.raw.as_ref()) else {
+            return;
+        };
+        let path = PathBuf::from(self.path.trim());
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let version = self.state_version;
+        let result = serde_json::to_vec(raw)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| session.save_key().seal(&bytes).map_err(|error| error.to_string()))
+            .and_then(|sealed| vault::atomic_write(&path, &sealed).map(|()| sealed.len() as u64));
+        match result {
+            Ok(size) => {
+                self.vault_bytes = size;
+                self.saved_version = self.saved_version.max(version);
+                if self.err.as_deref() == self.save_err.as_deref() {
+                    self.err = None;
+                }
+                self.save_err = None;
+            }
+            Err(error) => {
+                self.save_err = Some(error.clone());
+                self.err = Some(error);
+            }
+        }
+    }
+
+    /// Espera a fila de gravação esvaziar e, se o cofre tem mudança ainda não gravada, grava o retrato AGORA.
+    /// Bloqueia a thread da interface — só é chamado onde a ordem importa: antes de reescrever o arquivo com
+    /// outra chave, antes de criar um cofre por cima e no fechamento do app (nada pode ficar pendente).
+    pub(crate) fn flush_saves(&mut self) {
+        loop {
+            if self.inflight_write.is_some() || self.writer.is_busy() {
+                let Some(done) = self.writer.wait() else {
+                    break;
+                };
+                let expected = self.inflight_write == Some(done.tag);
+                self.inflight_write = None;
+                if expected {
+                    self.on_write_done(done);
+                }
+            }
+            self.pump_writes();
+            if self.inflight_write.is_none() && !self.writer.is_busy() {
+                break;
+            }
+        }
+        if self.session.is_some() && self.is_dirty() && self.write_wait.is_none() {
+            self.write_now();
+        }
+    }
+
+    /// Há gravação pedida que ainda não chegou ao disco? (os testes esperam por isto)
+    #[cfg(test)]
+    pub(crate) fn save_busy(&self) -> bool {
+        self.inflight_write.is_some() || self.writer.is_busy() || !self.write_queue.is_empty()
     }
 
     /// O item aparece na lista com a busca, os filtros e a pasta ATUAIS? A mesma regra vale para o desenho da lista
@@ -2019,8 +2320,8 @@ impl KeysApp {
             self.form_open = false;
             self.form_edit_id = None;
         } else {
-            // Qualquer gravação que falhe com o formulário aberto mostra o motivo DENTRO do modal: a linha de erro
-            // da tela de trás fica coberta por ele (edição comum ou conversão de tipo pendente).
+            // Sem cofre aberto não há o que gravar (não acontece com o formulário aberto): o motivo fica no
+            // formulário, como antes. A falha da GRAVAÇÃO chega depois, na linha de erro da tela.
             self.form_err = self.err.clone();
         }
     }
@@ -2147,36 +2448,17 @@ impl KeysApp {
     // ── sincronização (pedido 022, fase D) — sempre manual, nada automático ──
 
     /// "Salvar cópia em pasta sincronizada…": grava uma cópia CIFRADA do cofre em `destino` (OneDrive,
-    /// Drive, rclone, Syncthing… — a pasta que a pessoa escolher), CONFIRMA que a cópia abre com a
-    /// mesma senha e passa a usar o arquivo novo; o antigo fica no disco como backup.
+    /// Drive, rclone, Syncthing… — a pasta que a pessoa escolher), CONFIRMA que a cópia confere com o que foi
+    /// gravado e passa a usar o arquivo novo; o antigo fica no disco como backup. A gravação e a conferência
+    /// rodam na thread do save (item 5): a cópia pode ser grande e a pasta pode ser de rede.
     fn carry_vault_to(&mut self, destino: &std::path::Path) {
+        if self.write_wait.is_some() {
+            return;
+        }
         let Some(session) = self.session.as_ref() else { return };
-        let Ok(bytes) = serde_json::to_vec(self.raw.as_ref().expect("cofre aberto")) else {
-            self.err = Some(tr("could not save the vault").into());
-            return;
-        };
-        let sealed = match session.seal(&bytes) {
-            Ok(sealed) => sealed,
-            Err(e) => {
-                self.err = Some(format!("{}: {e}", tr("could not write the copy")));
-                return;
-            }
-        };
-        if let Err(e) = vault::atomic_write(destino, &sealed) {
-            self.err = Some(format!("{}: {e}", tr("could not write the copy")));
-            return;
-        }
-        // Confere que a cópia abre ANTES de trocar o caminho — quem usa pasta de rede agradece.
-        if !copia_abre(session, destino) {
-            self.err = Some(tr("could not write the copy").to_string());
-            return;
-        }
-        self.path = destino.display().to_string();
-        // O arquivo novo tem os mesmos bytes selados: o tamanho guardado acompanha o caminho novo (aviso de anexo).
-        self.vault_bytes = sealed.len() as u64;
-        remember_last_path(&self.state_file, &self.path);
-        self.err = None;
-        self.notice(tr("copy checked — this file is the vault now").to_string());
+        let Some(raw) = self.raw.clone() else { return };
+        let write = save::Write { body: save::Body::Vault { raw, key: session.save_key() }, targets: vec![destino.to_path_buf()], verify: true };
+        self.enqueue_special(write, WriteWait::Carry { destino: destino.to_path_buf(), version: self.state_version });
     }
 
     /// "Sincronizar com outra cópia…": abre a outra cópia COM A SENHA deste cofre, junta item a item
@@ -2233,56 +2515,20 @@ impl KeysApp {
         self.sync_open = true;
     }
 
-    /// Grava o resultado da sincronização NAS DUAS cópias (o mesmo conteúdo, selado uma vez) e confere
-    /// que as duas abrem. A OUTRA cópia é gravada primeiro: se ela falhar (sem permissão, bloqueada),
-    /// nada mudou; se o cofre atual falhar depois, a outra já mudou — nada é adotado e o erro diz o
-    /// que aconteceu (repetir a sincronização converge as duas de novo).
+    /// Grava o resultado da sincronização NAS DUAS cópias (o mesmo conteúdo, selado uma vez) e confere que as
+    /// duas ficaram iguais ao que foi gravado, na thread do save (item 5). A OUTRA cópia vai primeiro: se ela
+    /// falhar (sem permissão, bloqueada), nada mudou; se o cofre atual falhar depois, a outra já mudou — nada é
+    /// adotado e o erro diz o que aconteceu (repetir a sincronização converge as duas de novo). O resumo
+    /// continua aberto até o resultado; confirmar de novo com a gravação em curso não faz nada.
     fn sync_apply(&mut self) {
-        let Some(plan) = self.sync_plan.clone() else { return };
+        if self.write_wait.is_some() {
+            return;
+        }
+        let Some(plan) = self.sync_plan.as_ref() else { return };
         let Some(session) = self.session.as_ref() else { return };
-        let Ok(bytes) = serde_json::to_vec(&plan.merged) else {
-            self.err = Some(tr("could not save the vault").into());
-            return;
-        };
-        let sealed = match session.seal(&bytes) {
-            Ok(sealed) => sealed,
-            Err(e) => {
-                self.err = Some(format!("{}: {e}", tr("could not write the copy")));
-                return;
-            }
-        };
-        if let Err(e) = vault::atomic_write(std::path::Path::new(&plan.other_path), &sealed) {
-            self.err = Some(format!("{}: {e}", tr("could not write to the other copy")));
-            return;
-        }
-        if let Err(e) = vault::atomic_write(std::path::Path::new(self.path.trim()), &sealed) {
-            self.err = Some(format!("{}: {e}", tr("could not write the copy")));
-            return;
-        }
-        // Confere que os dois arquivos abrem antes de adotar o resultado.
-        let atual = std::path::Path::new(self.path.trim()).to_path_buf();
-        if !copia_abre(session, &atual) || !copia_abre(session, std::path::Path::new(&plan.other_path)) {
-            self.err = Some(tr("could not write the copy").to_string());
-            return;
-        }
-        self.err = None;
-        self.vault_bytes = sealed.len() as u64;
-        self.items = vault::items_view(&plan.merged);
-        self.raw = Some(plan.merged);
-        // A mescla pode apagar/mover itens: a seleção da lista antiga não vale para o resultado.
-        self.clear_selection();
-        // O cofre mesclado pode não ter mais a pasta do filtro (apagada na outra cópia): a lista cai em "Todas" e a
-        // preferência acompanha — como no Android —, em vez de ficar apontando para uma pasta que não existe.
-        let gone = self
-            .folder_filter
-            .as_deref()
-            .is_some_and(|id| !self.raw.as_ref().is_some_and(|raw| vault::folders(raw).iter().any(|folder| folder.id == id)));
-        if gone {
-            self.set_folder_filter(None);
-        }
-        self.sync_plan = None;
-        self.sync_open = false;
-        self.notice(tr("synced: both copies identical").to_string());
+        let targets = vec![PathBuf::from(&plan.other_path), PathBuf::from(self.path.trim())];
+        let write = save::Write { body: save::Body::Vault { raw: plan.merged.clone(), key: session.save_key() }, targets, verify: true };
+        self.enqueue_special(write, WriteWait::Sync);
     }
 
     // ── unidade 7: juntar outro cofre ───────────────────────────────────
@@ -2631,6 +2877,12 @@ impl KeysApp {
             self.err = Some(tr("the passwords do not match").into());
             return;
         }
+        // A senha nova recifra o ARQUIVO: a ordem importa, então nada pode estar pendente quando o job lê o
+        // disco (a espera é a mesma do fechamento; esta operação já é bloqueante pelo Argon2id).
+        self.flush_saves();
+        // A troca reserva a fila de gravação: uma edição feita durante o job não pode mandar um retrato com a
+        // chave ANTIGA depois do arquivo recifrado.
+        self.write_wait = Some(WriteWait::Rekey);
         // Os campos ficam preenchidos (erro de digitação na senha atual é
         // comum); as cópias vão pra thread sob `Zeroizing`.
         self.start_job(
@@ -2920,26 +3172,21 @@ impl KeysApp {
             }
             JobResult::Created(Err(e)) => self.err = Some(self.job_error(e)),
             JobResult::MasterChanged(Ok(renewed)) => {
-                let Renewed { path, file } = renewed;
-                match vault::atomic_write(std::path::Path::new(&path), &file) {
-                    Ok(()) => {
-                        self.vault_bytes = file.len() as u64;
-                        // A sessão em memória foi derivada do salt ANTIGO: um
-                        // save reescreveria o arquivo com a senha velha.
-                        // Trancar força o destrancar com a nova (o "vault
-                        // fechado no disco" que o oficial assume).
-                        self.lock();
-                        // A chave do keyring foi derivada do salt antigo.
-                        invalidate_quick_key(&path);
-                        self.quick_ativa = false;
-                        self.err = None;
-                        let msg = tr("master password changed").to_string();
-                        self.notice(msg);
-                    }
-                    Err(e) => self.err = Some(e),
+                // Trancou com a troca em curso: nada é gravado (o disco continua com a senha antiga).
+                if !matches!(self.write_wait, Some(WriteWait::Rekey)) {
+                    return;
                 }
+                let Renewed { path, file } = renewed;
+                // A gravação do arquivo recifrado vai para a thread do save (cofre grande) e o `lock()` espera
+                // o resultado: só tranca quando o arquivo novo está no disco.
+                let write = save::Write { body: save::Body::Sealed(file), targets: vec![PathBuf::from(path)], verify: false };
+                self.enqueue_special(write, WriteWait::Rekey);
             }
-            JobResult::MasterChanged(Err(e)) => self.err = Some(self.job_error(e)),
+            JobResult::MasterChanged(Err(e)) => {
+                // A fila volta a aceitar saves: o cofre continua com a senha antiga.
+                self.write_wait = None;
+                self.err = Some(self.job_error(e));
+            }
             JobResult::Imported(Ok(imported)) => {
                 let Some(mut next) = self.raw.clone() else {
                     return;
@@ -4190,7 +4437,7 @@ impl KeysApp {
             ui.add_space(8.0);
             ui.add(
                 egui::Label::new(tr_fmt(
-                    "After saving, this vault will be about {size}. Saving a vault this big can freeze the window for a moment and use a lot of memory.",
+                    "After saving, this vault will be about {size}. Saving a vault this big uses a lot of memory and can take a moment.",
                     &[("size", &predicted)],
                 ))
                 .wrap(),
@@ -4446,6 +4693,8 @@ impl KeysApp {
         let other_path = plan.other_path.clone();
         let mut grava = false;
         let mut fecha = false;
+        // A gravação das duas cópias roda na thread do save: com ela em curso o botão não dispara outra.
+        let busy = self.write_wait.is_some();
         let resp = egui::Modal::new(egui::Id::unique("sync")).frame(modal_frame(ctx)).show(ctx, |ui| {
             begin_dialog(ui);
             dialog_width(ui, 400.0);
@@ -4493,10 +4742,13 @@ impl KeysApp {
                         fecha = true;
                     }
                 } else {
-                    if pill(ui, tr("Save to both copies"), true).clicked() {
+                    let ready = !busy;
+                    if ui.add_enabled_ui(ready, |ui| pill(ui, tr("Save to both copies"), true)).inner.clicked() {
                         grava = true;
                     }
-                    if pill(ui, tr("Cancel"), false).clicked() {
+                    // Com a gravação das duas cópias em curso, fechar deixaria o disco à frente da memória:
+                    // o botão espera o resultado (a gravação é curta e o modal fecha sozinho no ok).
+                    if ui.add_enabled_ui(ready, |ui| pill(ui, tr("Cancel"), false)).inner.clicked() {
                         fecha = true;
                     }
                 }
@@ -4504,7 +4756,7 @@ impl KeysApp {
         });
         if grava {
             self.sync_apply();
-        } else if fecha || self.modal_should_close(ctx, &resp) {
+        } else if !busy && (fecha || self.modal_should_close(ctx, &resp)) {
             self.sync_open = false;
             self.sync_plan = None;
         }
@@ -4846,6 +5098,8 @@ impl KeysApp {
     /// Um quadro da interface: o `eframe::App::ui` e os testes de UI (`ui_tests.rs`) chamam isto.
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
+        // A gravação pedida fora do quadro (o "Save" de tentar de novo, o fechamento) avisa a UI por aqui.
+        self.app_ctx = ctx.clone();
         #[cfg(test)]
         pintura::limpar(ctx);
         // Fechar (X) minimiza pra bandeja — SÓ no Windows, onde há bandeja.
@@ -4883,6 +5137,8 @@ impl KeysApp {
             (picked.then)(self, picked.paths);
         }
         self.poll_jobs(ctx);
+        // Gravação do cofre (fora da thread da interface): o resultado aplica a versão salva e segue a fila.
+        self.poll_writes();
         // Ctrl+K: a paleta (o Keys não dá outro uso ao atalho).
         if craft_palette::Palette::shortcut_pressed(ctx) {
             self.palette.toggle();
@@ -4984,6 +5240,16 @@ impl KeysApp {
 impl eframe::App for KeysApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+    }
+}
+
+impl Drop for KeysApp {
+    /// Fechar o app com gravação em curso/adiada não pode perder a última edição nem deixar o arquivo pela
+    /// metade: a mesma espera do `flush_saves` roda aqui. O `atomic_write` é tmp + rename, então um processo
+    /// morto no meio da gravação deixa o `.tkeys` antigo intacto (e, no máximo, um `.tmp` órfão) — nunca um
+    /// cofre pela metade.
+    fn drop(&mut self) {
+        self.flush_saves();
     }
 }
 
@@ -5291,6 +5557,10 @@ impl KeysApp {
 
         if let Some(e) = &self.err {
             ui.label(egui::RichText::new(format!("{}: {e}", tr("Error"))).color(skin.danger));
+            // A gravação do cofre falhou e a mudança continua só na memória: a pessoa tenta de novo daqui.
+            if self.save_err.is_some() && self.is_dirty() && self.write_wait.is_none() && pill(ui, tr("Save"), true).clicked() {
+                self.request_save();
+            }
             ui.add_space(6.0);
         }
 

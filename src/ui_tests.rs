@@ -246,10 +246,40 @@ fn click_labelled_button(harness: &mut Harness<'_, KeysApp>, label: &str) {
 }
 
 /// Grava o cofre do app no caminho de teste e devolve a contagem de gravações (a base do "uma gravação só").
+/// O save roda na thread do cofre (item 5): o `flush_saves` é a mesma espera do fechamento, então o arquivo
+/// já está no disco quando o helper volta.
 fn persist_now(app: &mut KeysApp) -> usize {
     let raw = app.raw.clone().expect("cofre aberto");
     assert!(app.persist(raw), "o cofre de teste grava: {:?}", app.err);
+    app.flush_saves();
+    assert!(app.err.is_none(), "o cofre de teste grava: {:?}", app.err);
     app.persist_count
+}
+
+/// Espera a gravação do cofre (a thread real) terminar: o teste lê/adota o arquivo depois disto.
+fn wait_writes(app: &mut KeysApp) {
+    app.flush_saves();
+}
+
+/// O mesmo dentro do harness: espera a gravação e roda um quadro para a tela refletir o resultado.
+fn wait_writes_in(harness: &mut Harness<'_, KeysApp>) {
+    harness.state_mut().flush_saves();
+    harness.run_steps(1);
+}
+
+/// Põe o arquivo do cofre só leitura (a substituição atômica do save falha) e devolve as permissões
+/// originais, para restaurar quando o teste quiser a gravação de novo.
+fn vault_read_only(path: &Path) -> std::fs::Permissions {
+    let original = std::fs::metadata(path).expect("metadata do cofre").permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(path, read_only).expect("arquivo só leitura");
+    original
+}
+
+/// Restaura as permissões que o [`vault_read_only`] devolveu.
+fn vault_writable(path: &Path, original: std::fs::Permissions) {
+    std::fs::set_permissions(path, original).expect("arquivo de novo gravável");
 }
 
 /// Espera o job (thread real) terminar e drena o resultado, com prazo — o job acorda a UI com `request_repaint`.
@@ -908,7 +938,7 @@ fn the_form_scrolls_with_page_home_end_and_arrows() {
 fn form_scroll_keys_do_not_leak_through_popups_or_the_palette() {
     let mut app = tall_login_form("form-sobreposto");
     // Sem o arquivo do launcher: o prompt do atualizador pode abrir (receita do teste da seleção).
-    app.updater = app.updater.with_pins_path(scratch("form-sobreposto-pins").join("pins.json"));
+    app.pin_updater_for_test(scratch("form-sobreposto-pins").join("pins.json"));
     let mut harness = harness(app);
     harness.run_steps(3);
     let topo = harness.get_by_label("Title").rect().top();
@@ -1150,7 +1180,12 @@ fn a_new_item_is_saved_with_the_attachments_chosen_in_the_form() {
     assert_eq!(atts.len(), 1);
     assert_eq!(atts[0]["name"], "nota.txt");
     assert_eq!(atts[0]["dataB64"], "QQ==");
+    // A gravação saiu da thread: espera o resultado e confere o arquivo REABERTO.
+    wait_writes(&mut app);
     assert!(std::path::Path::new(&app.path).exists(), "o cofre foi gravado em disco");
+    let disco = abrir_tkeys(app.session.as_ref().expect("sessão"), Path::new(&app.path));
+    let item = disco["items"].as_array().expect("itens").iter().find(|i| i["name"] == "com anexo").expect("o item novo no arquivo");
+    assert_eq!(item["attachments"].as_array().map(Vec::len), Some(1), "o anexo está no arquivo gravado");
 }
 
 /// O "+" pergunta o tipo ANTES de abrir o formulário: Login, Cartão, Identidade, Nota e Item livre.
@@ -1223,6 +1258,7 @@ fn creating_each_kind_stores_the_right_shape() {
     app.form_custom[0].value = "9090".into();
     app.form_custom[0].hidden = true;
     app.save_form();
+    wait_writes(&mut app);
 
     let raw = app.raw.as_ref().expect("cofre");
     let acha = |nome: &str| raw["items"].as_array().expect("itens").iter().find(|i| i["name"] == nome).expect(nome);
@@ -1526,6 +1562,7 @@ fn a_failed_conversion_keeps_the_form_open_and_saves_nothing() {
     // um campo que o núcleo não sabe converter, com valor: o `login` não pode virar campo extra
     item_by_id_mut(&mut app, &id)["login"]["passkeyId"] = serde_json::json!("abc");
     app.toggle_favorite(&id); // grava o cofre em disco, já com o campo desconhecido
+    wait_writes(&mut app);
     let antes = std::fs::read(&app.path).expect("cofre em disco");
     let mut harness = harness(app);
     harness.run_steps(2);
@@ -1560,15 +1597,19 @@ fn a_failed_conversion_keeps_the_form_open_and_saves_nothing() {
     assert_eq!(harness.state().add_name, "Gmail editado", "trocar o tipo não descarta a edição do usuário");
 }
 
-/// Gravação que falha com a conversão pendente: o motivo aparece também DENTRO do modal (não só na tela de
-/// trás, que fica coberta), e o seletor continua no tipo escolhido para a pessoa tentar de novo.
+/// Gravação que falha depois de uma edição COM troca de tipo: a conversão fica aplicada na MEMÓRIA, o cofre
+/// continua sujo, o erro volta para a tela, o arquivo antigo fica intacto — e a segunda tentativa (o "Save" que
+/// a linha do erro oferece, com o arquivo liberado) grava o item convertido.
 #[test]
-fn a_failed_save_with_a_pending_conversion_shows_the_error_in_the_form() {
+fn a_failed_save_with_a_pending_conversion_keeps_the_vault_dirty_and_retries() {
     let mut app = unlocked_kinds("change-save-fail", Prefs::new("en", ThemeMode::Dark));
     let dir = scratch("change-save-fail");
     std::fs::create_dir_all(&dir).expect("pasta do teste");
-    // A pasta não existe: a gravação atômica falha (nada chega ao disco em lugar nenhum).
-    app.path = dir.join("sem-pasta/cofre.tkeys").display().to_string();
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let antes = std::fs::read(&app.path).expect("cofre em disco");
+    // O arquivo vira só leitura: a substituição atômica falha.
+    let original = vault_read_only(Path::new(&app.path));
     let id = item_id(&app, "Gmail");
     let mut harness = harness(app);
     harness.run_steps(2);
@@ -1581,25 +1622,35 @@ fn a_failed_save_with_a_pending_conversion_shows_the_error_in_the_form() {
     close_type_popup(&mut harness);
     harness.get_by_label("Save").click();
     harness.run_steps(2);
-    assert!(harness.state().form_open, "a falha mantém o formulário aberto");
-    let na_tela_de_tras = harness.state().err.clone().expect("o erro da gravação");
-    assert_eq!(harness.state().form_err.as_deref(), Some(na_tela_de_tras.as_str()), "o mesmo motivo aparece no modal");
-    // O motivo aparece DOIS lugares: o modal (por `form_err`) e a linha da tela de trás (por `err`).
-    let na_tela = harness.get_all_by_label_contains("falha ao gravar").count();
-    assert!(na_tela >= 2, "o motivo aparece no modal e na tela de trás: {na_tela}");
-    assert!(selector_text(&harness).contains("Note"), "o tipo escolhido continua no seletor para tentar de novo");
-    assert_eq!(item_by_id(harness.state(), &id)["kind"], "login", "nada foi convertido em memória");
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().form_open, "o formulário fecha: a mudança já está na memória");
+    assert!(harness.state().err.is_some(), "o erro da gravação aparece na tela");
+    assert!(harness.state().is_dirty(), "a conversão aplicada continua por gravar");
+    assert_eq!(item_by_id(harness.state(), &id)["kind"], "note", "a memória fica com o tipo novo");
+    assert_eq!(std::fs::read(&harness.state().path).expect("cofre em disco"), antes, "o arquivo antigo fica intacto");
+    // Liberado o arquivo, o "Save" da linha do erro grava a conversão.
+    harness.get_by_label("Save");
+    vault_writable(Path::new(&harness.state().path), original);
+    click_labelled_button(&mut harness, "Save");
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().is_dirty(), "a segunda tentativa grava");
+    let disco = abrir_tkeys(harness.state().session.as_ref().expect("sessão"), Path::new(&harness.state().path));
+    let item = disco["items"].as_array().expect("itens").iter().find(|item| item["id"] == id.as_str()).expect("o item no arquivo");
+    assert_eq!(item["kind"], "note", "o arquivo reaberto tem o tipo convertido");
 }
 
-/// Gravação que falha numa edição COMUM (sem troca de tipo): o motivo aparece também DENTRO do
-/// formulário aberto, não só na linha de erro da tela de trás (que fica coberta pelo modal).
+/// Gravação que falha numa edição COMUM: a edição fica na memória e o cofre sujo, o erro volta para a tela, o
+/// arquivo antigo fica intacto, e a segunda tentativa grava a edição.
 #[test]
-fn a_failed_save_of_a_plain_edit_shows_the_error_in_the_form() {
+fn a_failed_save_of_a_plain_edit_keeps_the_vault_dirty_and_retries() {
     let mut app = unlocked("plain-save-fail", Prefs::new("en", ThemeMode::Dark));
     let dir = scratch("plain-save-fail");
     std::fs::create_dir_all(&dir).expect("pasta do teste");
-    // A pasta não existe: a gravação atômica falha (nada chega ao disco em lugar nenhum).
-    app.path = dir.join("sem-pasta/cofre.tkeys").display().to_string();
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let antes = std::fs::read(&app.path).expect("cofre em disco");
+    // O arquivo vira só leitura: a substituição atômica falha.
+    let original = vault_read_only(Path::new(&app.path));
     let id = item_id(&app, "192.168.1.34");
     let mut harness = harness(app);
     harness.run_steps(2);
@@ -1608,12 +1659,20 @@ fn a_failed_save_of_a_plain_edit_shows_the_error_in_the_form() {
     harness.state_mut().add_name = "192.168.1.34 editado".into();
     harness.state_mut().save_form();
     harness.run_steps(2);
-    assert!(harness.state().form_open, "a falha mantém o formulário aberto");
-    let na_tela_de_tras = harness.state().err.clone().expect("o erro da gravação");
-    assert_eq!(harness.state().form_err.as_deref(), Some(na_tela_de_tras.as_str()), "o mesmo motivo aparece no modal");
-    let na_tela = harness.get_all_by_label_contains("falha ao gravar").count();
-    assert!(na_tela >= 2, "o motivo aparece no modal e na tela de trás: {na_tela}");
-    assert_eq!(item_by_id(harness.state(), &id)["name"], "192.168.1.34", "a edição não foi aplicada");
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().form_open, "o formulário fecha: a edição já está na memória");
+    assert!(harness.state().err.is_some(), "o erro da gravação aparece na tela");
+    assert!(harness.state().is_dirty(), "a edição continua por gravar");
+    assert_eq!(item_by_id(harness.state(), &id)["name"], "192.168.1.34 editado", "a edição fica na memória");
+    assert_eq!(std::fs::read(&harness.state().path).expect("cofre em disco"), antes, "o arquivo antigo fica intacto");
+    // Liberado o arquivo, o "Save" da linha do erro grava a edição.
+    vault_writable(Path::new(&harness.state().path), original);
+    click_labelled_button(&mut harness, "Save");
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().is_dirty(), "a segunda tentativa grava");
+    let disco = abrir_tkeys(harness.state().session.as_ref().expect("sessão"), Path::new(&harness.state().path));
+    let item = disco["items"].as_array().expect("itens").iter().find(|item| item["id"] == id.as_str()).expect("o item no arquivo");
+    assert_eq!(item["name"], "192.168.1.34 editado", "o arquivo reaberto tem a edição");
 }
 
 /// Campo personalizado com a chave "Oculto": o valor sai mascarado (👁 revela), o botão de copiar
@@ -1970,7 +2029,8 @@ fn a_sync_that_loses_the_filtered_folder_falls_back_to_all() {
     let dir = scratch("sync-folder-gone");
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     app.path = dir.join("a.tkeys").display().to_string();
-    app.persist(app.raw.clone().expect("cofre")).then_some(()).expect("grava o cofre atual");
+    app.persist(app.raw.clone().expect("cofre"));
+    wait_writes(&mut app);
 
     // O cofre mesclado sem a pasta do filtro (a outra cópia apagou a pasta).
     let mut merged = app.raw.clone().expect("cofre");
@@ -1988,6 +2048,9 @@ fn a_sync_that_loses_the_filtered_folder_falls_back_to_all() {
     harness.run_steps(2);
     harness.get_by_label("Save to both copies").click();
     harness.run_steps(2);
+    // A gravação das duas cópias roda na thread do save: a adoção do cofre juntado chega com o resultado.
+    harness.state_mut().flush_saves();
+    harness.run_steps(1);
     assert_eq!(harness.state().folder_filter, None, "a pasta sumiu do cofre mesclado: caiu em todas");
     assert_eq!(Prefs::load_from(&harness.state().config_file).folder, None, "a preferência acompanhou");
     harness.get_by_label_contains("github");
@@ -2602,7 +2665,8 @@ fn the_sync_summary_shows_before_writing_and_updates_both_files() {
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     app.path = dir.join("a.tkeys").display().to_string();
     let raw_atual = app.raw.clone().expect("cofre");
-    app.persist(raw_atual.clone()).then_some(()).expect("grava o cofre atual");
+    app.persist(raw_atual.clone());
+    wait_writes(&mut app);
 
     // A outra cópia: sem um item daqui (que vai para ela) e com um item novo (que vem para cá).
     let mut other = raw_atual.clone();
@@ -2630,6 +2694,9 @@ fn the_sync_summary_shows_before_writing_and_updates_both_files() {
     // Gravar: os DOIS arquivos ficam iguais e o cofre adota o item novo.
     harness.get_by_label("Save to both copies").click();
     harness.run_steps(2);
+    // A gravação (e a conferência) das duas cópias roda na thread do save; o modal fica aberto até o resultado.
+    harness.state_mut().flush_saves();
+    harness.run_steps(1);
     assert!(!harness.state().sync_open);
     assert!(harness.state().toast.as_ref().is_some_and(|(m, _)| m.contains("identical")), "toast de sincronizado");
     let a = abrir_tkeys(harness.state().session.as_ref().expect("sessão"), &dir.join("a.tkeys"));
@@ -2690,10 +2757,13 @@ fn carrying_the_vault_checks_the_copy_and_switches_to_it() {
     let original = dir.join("orig.tkeys");
     app.path = original.display().to_string();
     let raw = app.raw.clone().expect("cofre");
-    app.persist(raw).then_some(()).expect("grava o cofre atual");
+    app.persist(raw);
+    wait_writes(&mut app);
 
     let destino = synced.join("cofre.tkeys");
     app.carry_vault_to(&destino);
+    // A cópia é gravada e conferida na thread do save; o cofre passa a usá-la quando o resultado chega.
+    wait_writes(&mut app);
     assert_eq!(app.path, destino.display().to_string(), "passa a usar a cópia");
     assert!(destino.exists(), "a cópia existe");
     assert!(crate::copia_abre(app.session.as_ref().expect("sessão"), &destino), "a cópia abre com a mesma senha");
@@ -2710,7 +2780,8 @@ fn sync_edges_wrong_password_same_file_and_identical_copy() {
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     app.path = dir.join("a.tkeys").display().to_string();
     let raw = app.raw.clone().expect("cofre");
-    app.persist(raw.clone()).then_some(()).expect("grava");
+    app.persist(raw.clone());
+    wait_writes(&mut app);
 
     // Bytes que não são um .tkeys: o erro diz O QUÊ (não é um cofre .tkeys), sem pinar mensagem de
     // senha para arquivo que nem é cofre.
@@ -3044,7 +3115,7 @@ fn the_open_update_prompt_keeps_the_selection_keys_off_the_list() {
     let mut app = unlocked("select-update-prompt", Prefs::new("en", ThemeMode::Dark));
     let dir = scratch("select-update-prompt");
     // Sem o arquivo do launcher: o prompt pode abrir.
-    app.updater = app.updater.with_pins_path(dir.join("pins.json"));
+    app.pin_updater_for_test(dir.join("pins.json"));
     let mut harness = harness(app);
     harness.run_steps(2);
     click_row(&mut harness, "192.168.1.34", egui::Modifiers::COMMAND);
@@ -3880,6 +3951,7 @@ fn merging_another_vault_shows_the_summary_and_writes_once() {
     harness.get_by_label("1 folder united with a folder of this vault");
 
     click_labelled_button(&mut harness, "Merge");
+    wait_writes_in(&mut harness);
 
     assert!(harness.state().err.is_none(), "a junção não deu erro: {:?}", harness.state().err);
     assert_eq!(harness.state().persist_count - baseline, 1, "uma gravação só");
@@ -3894,6 +3966,11 @@ fn merging_another_vault_shows_the_summary_and_writes_once() {
     assert!(items.iter().any(|item| item["id"] == "novo-nova"));
     assert!(items.iter().any(|item| item["name"] == "192.168.1.34 (outro)" && item["id"] != "novo-work"));
     assert!(items.iter().any(|item| item["name"] == "1lib.sk"));
+
+    // O arquivo que FICOU no disco é o juntado (a gravação saiu da thread e terminou antes do `wait_writes_in`).
+    let disco = abrir_tkeys(harness.state().session.as_ref().expect("sessão"), Path::new(&harness.state().path));
+    assert_eq!(disco["items"].as_array().expect("itens no disco").len(), 6, "o cofre reaberto tem a junção");
+    assert!(disco["items"].as_array().is_some_and(|items| items.iter().any(|item| item["id"] == "novo-nova")));
 
     assert_eq!(std::fs::read(&other_path).expect("outro em disco"), other_before, "o outro arquivo fica intocado");
 }
@@ -4093,7 +4170,8 @@ fn sync_refuses_the_vault_in_use_written_another_way() {
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     app.path = dir.join("a.tkeys").display().to_string();
     let raw = app.raw.clone().expect("cofre");
-    app.persist(raw).then_some(()).expect("grava");
+    app.persist(raw);
+    wait_writes(&mut app);
 
     app.sync_with_other(&format!("{}/./a.tkeys", dir.display()));
 
@@ -4110,7 +4188,8 @@ fn a_job_that_starts_the_next_attachment_keeps_its_label() {
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     app.path = dir.join("cofre.tkeys").display().to_string();
     let raw = app.raw.clone().expect("cofre");
-    app.persist(raw).then_some(()).expect("grava");
+    app.persist(raw);
+    wait_writes(&mut app);
     let second = dir.join("segundo.txt");
     std::fs::write(&second, b"b").expect("grava o segundo anexo");
     let id = item_id(&app, "1lib.sk");
@@ -4148,10 +4227,12 @@ fn a_job_that_starts_the_next_attachment_keeps_its_label() {
     }
 }
 
-/// Falha de gravação ao confirmar a junção: o cofre em memória continua o de antes (o plano não é adotado) e o plano
-/// não fica pendurado para um segundo clique. O caminho do outro cofre (o do diálogo da senha) sai junto.
+/// Falha de gravação ao confirmar a junção (item 5): o erro volta para a tela, o cofre em memória fica com o
+/// juntado e SUJO (a junção não se perde), o arquivo antigo continua intacto, o plano não fica pendurado para um
+/// segundo clique e o caminho do outro cofre (o do diálogo da senha) sai junto. Liberar o arquivo e clicar no
+/// "Save" que a linha do erro oferece grava de novo — o arquivo reaberto tem o item que veio do outro cofre.
 #[test]
-fn a_failed_merge_persist_keeps_the_old_vault() {
+fn a_failed_merge_persist_keeps_the_merge_dirty_and_retries() {
     let (mut app, other_path, _other) = unlocked_for_merge("merge-persist-fail", Prefs::new("en", ThemeMode::Dark));
     write_other_with_password_and(
         &other_path,
@@ -4164,9 +4245,13 @@ fn a_failed_merge_persist_keeps_the_old_vault() {
         }),
     );
     let dir = scratch("merge-persist-fail-write");
-    // A pasta não existe: a gravação atômica falha.
-    app.path = dir.join("sem-pasta/cofre.tkeys").display().to_string();
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let antes = std::fs::read(&app.path).expect("cofre em disco");
     let before = app.raw.clone().expect("cofre aberto");
+    // O arquivo vira só leitura: a gravação atômica falha na substituição (o `.bak` é cópia; o rename não).
+    let original = vault_read_only(Path::new(&app.path));
     let mut harness = harness(app);
     harness.run_steps(2);
 
@@ -4178,11 +4263,25 @@ fn a_failed_merge_persist_keeps_the_old_vault() {
     click_labelled_button(&mut harness, "Open");
     wait_for_job(&mut harness);
     click_labelled_button(&mut harness, "Merge");
+    wait_writes_in(&mut harness);
 
     assert!(harness.state().err.is_some(), "a falha da gravação aparece");
-    assert_eq!(harness.state().raw.as_ref(), Some(&before), "a memória continua com o cofre antigo");
+    assert!(harness.state().is_dirty(), "a junção aplicada na memória continua por gravar");
+    assert_ne!(harness.state().raw.as_ref(), Some(&before), "a memória fica com o cofre juntado");
+    let items = harness.state().raw.as_ref().and_then(|raw| raw["items"].as_array()).expect("itens do juntado");
+    assert!(items.iter().any(|item| item["name"] == "Do outro"), "o item do outro cofre entrou na memória");
     assert!(harness.state().merge_plan.is_none(), "o plano não fica pendurado");
     assert!(harness.state().merge_path.is_empty(), "o caminho do outro cofre sai junto");
+    assert_eq!(std::fs::read(&harness.state().path).expect("cofre em disco"), antes, "o arquivo antigo fica intacto");
+    // A linha do erro oferece o "Save" de tentar de novo (o arquivo liberado deixa a gravação passar).
+    harness.get_by_label("Save");
+    vault_writable(Path::new(&harness.state().path), original);
+    click_labelled_button(&mut harness, "Save");
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().is_dirty(), "a segunda tentativa grava");
+    assert!(harness.state().err.is_none(), "o erro some com a gravação: {:?}", harness.state().err);
+    let file = abrir_tkeys(harness.state().session.as_ref().expect("sessão"), Path::new(&harness.state().path));
+    assert!(file["items"].as_array().is_some_and(|items| items.iter().any(|item| item["id"] == "outro-item")), "o arquivo reaberto tem a junção");
 }
 
 /// Trancar com o diálogo da senha aberto: o estado da junção sai todo (senha, caminho, plano).
@@ -4336,6 +4435,8 @@ fn the_size_warning_comes_after_the_read_and_holds_the_attachment() {
     click_labelled_button(&mut harness, "Continue");
     assert!(harness.state().attach_warn.is_none());
     assert_eq!(live_attachments(harness.state(), &id), 1, "continuar anexa");
+    // A gravação do anexo roda na thread do save: o tamanho guardado só acompanha com o resultado.
+    wait_writes_in(&mut harness);
     let saved = std::fs::metadata(harness.state().path.trim()).expect("arquivo gravado").len();
     assert_eq!(harness.state().vault_bytes, saved, "o tamanho guardado acompanha a gravação");
 
@@ -4381,6 +4482,7 @@ fn the_size_warning_counts_the_form_pending_attachments_once() {
     harness.state_mut().save_form();
     harness.run_steps(2);
     assert!(harness.state().form_attachments.is_empty(), "os pendentes foram para o item");
+    wait_writes_in(&mut harness);
     let saved = std::fs::metadata(harness.state().path.trim()).expect("arquivo gravado").len();
     assert_eq!(harness.state().vault_bytes, saved);
 
@@ -4931,4 +5033,242 @@ fn a_modal_keeps_the_shell_bar_dimmed_and_inert() {
     assert!(!harness.state().settings_open, "o clique na engrenagem abriu as Configurações por baixo do véu");
     click_at(&mut harness, egui::pos2(10.0, 600.0));
     assert!(!harness.state().export_open, "o clique fora do diálogo Export continua fechando");
+}
+
+// ── gravação fora da thread da interface (item 5) ──────────────────────
+
+/// Roda quadros até a gravação parar no ponto de espera do `Hold` (o teste a segurou).
+fn run_until_held(harness: &mut Harness<'_, KeysApp>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !harness.state().writer.held_for_test() {
+        assert!(std::time::Instant::now() < deadline, "a gravação não chegou no ponto de espera no prazo");
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// O cofre gravado no caminho, aberto com a chave da sessão capturada antes (a sessão do app pode ter saído).
+fn abrir_com_chave(key: &[u8; 32], path: &Path) -> serde_json::Value {
+    let file = std::fs::read(path).expect("lê o .tkeys");
+    let (plain, _) = crate::crypto::open_with_key(key, &file).expect("a chave abre o arquivo");
+    serde_json::from_slice(&plain).expect("o arquivo é o JSON do cofre")
+}
+
+/// O item do cofre JSON pelo id (do arquivo lido, não do app).
+fn item_no_disco<'a>(raw: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+    raw["items"].as_array().and_then(|items| items.iter().find(|item| item["id"] == id)).expect("o item no arquivo")
+}
+
+/// O retrato do cofre é o do instante do PEDIDO e a interface continua andando enquanto a gravação está na
+/// thread: rolagem/teclado respondem, a edição feita durante o save deixa o cofre sujo e o save seguinte a
+/// grava, na ordem. O `.bak` (cópia do arquivo anterior a cada gravação) prova qual conteúdo cada gravação
+/// escreveu: depois das duas, ele guarda o do PRIMEIRO pedido, com o item apagado ainda vivo.
+#[test]
+fn the_interface_keeps_running_while_the_vault_is_written_and_keeps_the_retrato_of_the_request() {
+    let mut app = unlocked("save-thread", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("save-thread");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    let b = item_id(&app, "1lib.sk");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+
+    // As duas próximas gravações param antes do `atomic_write` até o teste liberar.
+    let hold = harness.state().writer.hold_next(2);
+    // Pedido de save: o ★ do item A. O retrato é ESTE instante.
+    harness.state_mut().toggle_favorite(&a);
+    run_until_held(&mut harness);
+    assert!(harness.state().save_busy(), "a gravação está na thread, não na interface");
+
+    // A janela continua respondendo: o campo de busca recebe texto com o save em curso.
+    harness.get_by_role(Role::TextInput).click();
+    harness.run_steps(1);
+    harness.input_mut().events.push(egui::Event::Text("1lib".into()));
+    harness.run_steps(2);
+    assert_eq!(harness.state().search, "1lib", "o teclado anda durante a gravação");
+
+    // Edição DURANTE a gravação: o item B vai para a lixeira. É outra versão, que espera a vez.
+    harness.state_mut().delete_item(&b);
+    assert!(harness.state().is_dirty(), "a edição durante o save deixa o cofre sujo");
+
+    hold.release();
+    run_until_held(&mut harness);
+    assert!(harness.state().is_dirty(), "a primeira gravação não marca a versão nova como salva");
+    hold.release();
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().is_dirty(), "o save seguinte gravou a edição");
+    assert!(harness.state().err.is_none(), "sem erro: {:?}", harness.state().err);
+
+    let session = harness.state().session.as_ref().expect("sessão");
+    let path = harness.state().path.clone();
+    let disco = abrir_tkeys(session, Path::new(&path));
+    assert_eq!(item_no_disco(&disco, &a)["favorite"], serde_json::Value::Bool(true), "o ★ do pedido foi gravado");
+    assert!(!item_no_disco(&disco, &b)["deletedAt"].is_null(), "o item apagado durante o save foi gravado depois");
+    // O `.bak` é o arquivo ANTERIOR à última gravação: o retrato do primeiro pedido, com B ainda vivo.
+    let bak = abrir_tkeys(session, Path::new(&format!("{path}.bak")));
+    assert_eq!(item_no_disco(&bak, &a)["favorite"], serde_json::Value::Bool(true), "o retrato do pedido tem o ★");
+    assert!(item_no_disco(&bak, &b)["deletedAt"].is_null(), "o retrato do pedido é o de ANTES da edição feita durante");
+}
+
+/// Dois (ou mais) pedidos de save em sequência: um de cada vez, na ordem, e os que ainda esperavam a vez são
+/// substituídos pelo mais novo — o `.bak` da última gravação guarda o retrato do PRIMEIRO pedido, não o de um
+/// intermediário. Nada abre o mesmo arquivo ao mesmo tempo.
+#[test]
+fn save_requests_in_a_row_are_ordered_and_the_queued_ones_coalesce() {
+    let mut app = unlocked("save-coalesce", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("save-coalesce");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    let b = item_id(&app, "1lib.sk");
+    let c = item_id(&app, "192.168.1.34");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().toggle_favorite(&a); // pedido 1: sai já, segura no portão
+    run_until_held(&mut harness);
+    let baseline = harness.state().persist_count;
+    harness.state_mut().toggle_favorite(&b); // pedidos 2..4: esperam a vez
+    harness.state_mut().toggle_favorite(&c);
+    harness.state_mut().toggle_favorite(&c); // o último vence: C volta ao normal
+    assert_eq!(harness.state().persist_count - baseline, 3, "três pedidos esperando a vez");
+    hold.release();
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().is_dirty(), "a fila gravou a versão mais nova");
+
+    let session = harness.state().session.as_ref().expect("sessão");
+    let path = harness.state().path.clone();
+    let disco = abrir_tkeys(session, Path::new(&path));
+    assert_eq!(item_no_disco(&disco, &a)["favorite"], serde_json::Value::Bool(true));
+    assert_eq!(item_no_disco(&disco, &b)["favorite"], serde_json::Value::Bool(true));
+    assert_eq!(item_no_disco(&disco, &c)["favorite"], serde_json::Value::Bool(true), "o último pedido venceu");
+    // Se cada pedido tivesse gravado o seu arquivo, o `.bak` seria o estado do TERCEIRO (B favoritado, C sem ★).
+    // Ele é o retrato do PRIMEIRO pedido: os três de trás couberam em UMA gravação.
+    let bak = abrir_tkeys(session, Path::new(&format!("{path}.bak")));
+    assert_eq!(item_no_disco(&bak, &a)["favorite"], serde_json::Value::Bool(true), "o `.bak` é o retrato do primeiro pedido");
+    assert_eq!(item_no_disco(&bak, &b)["favorite"], serde_json::Value::Bool(false), "B só entrou no retrato seguinte");
+    assert_eq!(item_no_disco(&bak, &c)["favorite"], serde_json::Value::Bool(true), "C não foi gravado no meio da fila");
+}
+
+/// Trancar com a gravação em curso: a sessão sai da interface NA HORA (tela de trancado), e os retratos que
+/// já estavam com a thread (e o que esperava a vez) chegam ao disco — a última edição não se perde. O
+/// resultado tardio não revive o cofre na tela.
+#[test]
+fn locking_during_a_save_locks_at_once_and_the_pending_retrato_still_lands() {
+    let mut app = unlocked("save-lock", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("save-lock");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let key = app.session.as_ref().expect("sessão").key_bytes();
+    let a = item_id(&app, "account.matrix.org");
+    let b = item_id(&app, "1lib.sk");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().toggle_favorite(&a);
+    run_until_held(&mut harness);
+    // A edição seguinte espera a vez; trancar.
+    harness.state_mut().delete_item(&b);
+    harness.state_mut().lock();
+    assert!(harness.state().locked(), "tranca na hora");
+    assert!(harness.state().session.is_none(), "a sessão sai da interface");
+    assert!(harness.state().raw.is_none(), "o cofre em claro sai da memória");
+    harness.run_steps(2); // a tela de trancado desenha com a gravação ainda na thread
+    hold.release();
+    wait_writes_in(&mut harness);
+
+    // O estado da interface continua trancado: o resultado tardio não traz o cofre de volta.
+    assert!(harness.state().raw.is_none(), "o resultado tardio não revive o cofre");
+    harness.run_steps(2);
+    assert!(harness.state().session.is_none());
+    // As duas versões chegaram ao disco, na ordem: a última tem o item B na lixeira.
+    let path = harness.state().path.clone();
+    let disco = abrir_com_chave(&key, Path::new(&path));
+    assert_eq!(item_no_disco(&disco, &a)["favorite"], serde_json::Value::Bool(true), "o retrato já pedido foi gravado");
+    assert!(!item_no_disco(&disco, &b)["deletedAt"].is_null(), "a edição que esperava a vez também foi gravada");
+}
+
+/// Fechar o app com gravação em curso/adiada: o `Drop` (o mesmo caminho do X e do "Sair") espera e grava o
+/// que falta. O arquivo fica completo (abre com a chave) e nenhum `.tmp` fica para trás.
+#[test]
+fn closing_with_a_save_pending_flushes_it_and_leaves_a_complete_file() {
+    let mut app = unlocked("save-close", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("save-close");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let key = app.session.as_ref().expect("sessão").key_bytes();
+    let a = item_id(&app, "account.matrix.org");
+    let b = item_id(&app, "1lib.sk");
+
+    // Dois pedidos sem rodar quadro nenhum: o segundo ainda espera a vez quando o app fecha.
+    app.toggle_favorite(&a);
+    app.delete_item(&b);
+    assert!(app.save_busy(), "a gravação está pendente no fechamento");
+    let path = app.path.clone();
+    drop(app);
+
+    let disco = abrir_com_chave(&key, Path::new(&path));
+    assert_eq!(item_no_disco(&disco, &a)["favorite"], serde_json::Value::Bool(true), "o retrato que faltava foi gravado no fechamento");
+    assert!(!item_no_disco(&disco, &b)["deletedAt"].is_null(), "a última edição foi gravada no fechamento");
+    assert!(!Path::new(&format!("{path}.tmp")).exists(), "nada de arquivo pela metade");
+}
+
+/// Apagar item: o fluxo do save assíncrono chega ao arquivo — o cofre reaberto tem o item na lixeira.
+#[test]
+fn deleting_an_item_reaches_the_file_and_the_reopened_vault_has_it_in_the_trash() {
+    let mut app = unlocked("delete-save", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("delete-save");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let id = item_id(&app, "1lib.sk");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+
+    harness.state_mut().delete_item(&id);
+    wait_writes_in(&mut harness);
+
+    let session = harness.state().session.as_ref().expect("sessão");
+    let disco = abrir_tkeys(session, Path::new(&harness.state().path));
+    let item = item_no_disco(&disco, &id);
+    assert!(!item["deletedAt"].is_null(), "o item foi para a lixeira no arquivo");
+    assert!(disco["items"].as_array().is_some_and(|items| items.len() == 3), "os três itens continuam no arquivo (um na lixeira)");
+}
+
+/// Trocar a senha mestra: o arquivo recifrado é gravado na thread do save, o cofre tranca com o resultado e a
+/// senha antiga não abre mais o arquivo — o conteúdo atravessa inteiro.
+#[test]
+fn changing_the_master_password_writes_the_new_key_and_locks() {
+    let mut app = unlocked("change-master-save", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("change-master-save");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    // A sessão de teste nasce de `create_vault_with("qa", …)`: a senha atual do arquivo é "qa".
+    persist_now(&mut app);
+    let mut harness = harness(app);
+    harness.run_steps(2);
+
+    harness.state_mut().change_open = true;
+    harness.state_mut().chg_old = "qa".into();
+    harness.state_mut().chg_new = "senha-nova".into();
+    harness.state_mut().chg_confirm = "senha-nova".into();
+    harness.run_steps(2);
+    click_labelled_button(&mut harness, "Confirm");
+    wait_for_job(&mut harness);
+    wait_writes_in(&mut harness);
+
+    assert!(harness.state().locked(), "tranca quando o arquivo com a senha nova está no disco");
+    assert!(harness.state().err.is_none(), "sem erro: {:?}", harness.state().err);
+    let file = std::fs::read(harness.state().path.trim()).expect("arquivo do cofre");
+    assert_eq!(crate::crypto::decrypt_vault("qa", &file).unwrap_err(), crate::crypto::CryptoError::Decrypt, "a senha antiga não abre mais");
+    let plain = crate::crypto::decrypt_vault("senha-nova", &file).expect("a senha nova abre");
+    let disco: serde_json::Value = serde_json::from_slice(&plain).expect("o arquivo é o JSON do cofre");
+    assert_eq!(disco["items"].as_array().map(Vec::len), Some(3), "o conteúdo do cofre atravessou a troca");
 }

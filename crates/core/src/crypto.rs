@@ -147,6 +147,29 @@ impl SessionKey {
     pub fn key_bytes(&self) -> [u8; KEY_LEN] {
         *self.key
     }
+
+    /// Cópia SÓ de escrita da sessão, para a gravação fora da thread da interface (o save do cofre grande).
+    /// Tem a chave derivada e o salt/params, nunca a senha, e se apaga ao sair de escopo (`Zeroizing`).
+    pub fn save_key(&self) -> SaveKey {
+        SaveKey { key: Zeroizing::new(*self.key), salt: self.salt, params: self.params }
+    }
+}
+
+/// O mínimo que a thread de gravação precisa para selar um retrato do cofre: a chave derivada + o salt/params
+/// do cofre aberto. Não abre cofre nenhum para leitura e não guarda a master password — só sela com o AEAD.
+/// Vive o tempo do pedido de gravação e se apaga com ele (`Zeroizing`); a `SessionKey` continua sendo o único
+/// segredo vivo da sessão e nunca sai da thread da interface.
+pub struct SaveKey {
+    key: Zeroizing<[u8; KEY_LEN]>,
+    salt: [u8; SALT_LEN],
+    params: KdfParams,
+}
+
+impl SaveKey {
+    /// Recifra o retrato com um nonce novo (mesmo contrato do [`SessionKey::seal`]).
+    pub fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        seal_bytes(&self.key, &self.salt, self.params, plaintext)
+    }
 }
 
 /// Lê os campos do header (magic/versão/kdf/params/salt/nonce) de um `.tkeys`.
@@ -378,5 +401,22 @@ mod tests {
         assert!(file.len() > HEADER_LEN);
         assert_eq!(&file[0..6], b"TKEYS\x00");
         assert_eq!(read_kdf_params(&file).unwrap(), TEST_PARAMS);
+    }
+
+    /// O `SaveKey` da thread de gravação: sela abrindo com a senha do cofre (mesmo salt/params da sessão) e não
+    /// deixa outro cofre/senha abrir o resultado.
+    #[test]
+    fn save_key_sela_com_a_chave_da_sessao() {
+        let (_file, session) = create_vault_with("pw", b"antigo", TEST_PARAMS).unwrap();
+        let save = session.save_key();
+        let sealed = save.seal(b"retrato").unwrap();
+        assert_eq!(decrypt_vault("pw", &sealed).unwrap().as_slice(), b"retrato", "o retrato abre com a senha do cofre");
+        assert_eq!(decrypt_vault("outra", &sealed).unwrap_err(), CryptoError::Decrypt);
+        // O header do retrato carrega o MESMO salt/params do cofre aberto (a sessão continua válida depois dele).
+        assert_eq!(read_kdf_params(&sealed).unwrap(), TEST_PARAMS);
+        assert_eq!(&sealed[20..36], &_file[20..36], "mesmo salt do cofre");
+        // Dois selos do mesmo retrato: nonce novo (como o `seal` da sessão).
+        let outro = save.seal(b"retrato").unwrap();
+        assert_ne!(sealed, outro);
     }
 }
