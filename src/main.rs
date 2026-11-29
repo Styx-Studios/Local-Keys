@@ -1914,6 +1914,10 @@ impl KeysApp {
         if self.session.is_none() {
             return false;
         }
+        if self.path.trim().is_empty() {
+            self.err = Some(tr("there is no vault file path to save to").into());
+            return false;
+        }
         // A troca de senha recifra o arquivo e tranca no fim: uma edição feita no meio se perderia, então ela
         // é recusada com aviso (a pessoa refaz depois de destrancar com a senha nova).
         if matches!(self.write_wait, Some(WriteWait::Rekey)) {

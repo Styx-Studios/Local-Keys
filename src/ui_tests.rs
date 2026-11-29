@@ -5525,3 +5525,16 @@ fn a_late_rekey_result_still_invalidates_the_quick_unlock_key() {
     wait_writes_in(&mut harness);
     assert_eq!(harness.state().quick_invalidated, vec![path], "a chave do keyring foi invalidada");
 }
+
+/// Sem caminho do cofre não há onde gravar: a edição é recusada com erro claro em vez de marcar o cofre como
+/// sujo para sempre.
+#[test]
+fn an_edit_without_a_vault_path_is_an_error_not_a_silent_dirty_state() {
+    let mut app = unlocked("persist-no-path", Prefs::new("en", ThemeMode::Dark));
+    app.path = String::new();
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    assert!(app.err.is_some(), "o erro aparece");
+    assert!(!app.is_dirty(), "nada ficou pendente");
+    assert_eq!(item_by_id(&app, &a)["favorite"], serde_json::Value::Bool(false), "a memória não mudou");
+}
