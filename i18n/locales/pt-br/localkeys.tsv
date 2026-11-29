@@ -312,3 +312,5 @@ filter	All	Todos
 	could not write the copy	não deu para gravar a cópia
 	the other copy is the vault in use	a outra cópia é o cofre em uso
 	Item list	Lista de itens
+	the master password was not changed: the vault could not be saved	a senha-mestra não foi trocada: não deu para salvar o cofre
+	the master password is being changed; try again in a moment	a senha-mestra está sendo trocada; tente de novo em um instante

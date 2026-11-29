@@ -312,3 +312,5 @@ filter	All	Todos
 	could not write the copy	no se pudo escribir la copia
 	the other copy is the vault in use	la otra copia es la bóveda en uso
 	Item list	Lista de elementos
+	the master password was not changed: the vault could not be saved	la contraseña maestra no se cambió: no se pudo guardar la bóveda
+	the master password is being changed; try again in a moment	se está cambiando la contraseña maestra; inténtalo de nuevo en un momento

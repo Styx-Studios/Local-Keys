@@ -1892,6 +1892,12 @@ impl KeysApp {
         if self.session.is_none() {
             return false;
         }
+        // A troca de senha recifra o arquivo e tranca no fim: uma edição feita no meio se perderia, então ela
+        // é recusada com aviso (a pessoa refaz depois de destrancar com a senha nova).
+        if matches!(self.write_wait, Some(WriteWait::Rekey)) {
+            self.err = Some(tr("the master password is being changed; try again in a moment").into());
+            return false;
+        }
         self.items = vault::items_view(&next);
         // A lista pode ter mudado (o ★ com o filtro "Favoritos" ligado, pasta/tipo trocados): a seleção é da
         // lista VISÍVEL, então item marcado que saiu da tela sai junto.
@@ -2126,7 +2132,8 @@ impl KeysApp {
     /// Espera a fila de gravação esvaziar e, se o cofre tem mudança ainda não gravada, grava o retrato AGORA.
     /// Bloqueia a thread da interface — só é chamado onde a ordem importa: antes de reescrever o arquivo com
     /// outra chave, antes de criar um cofre por cima e no fechamento do app (nada pode ficar pendente).
-    pub(crate) fn flush_saves(&mut self) {
+    /// Devolve `false` quando o cofre aberto continua com mudança por gravar (o erro fica em `save_err`).
+    pub(crate) fn flush_saves(&mut self) -> bool {
         loop {
             if self.inflight_write.is_some() || self.writer.is_busy() {
                 let Some(done) = self.writer.wait() else {
@@ -2146,6 +2153,7 @@ impl KeysApp {
         if self.session.is_some() && self.is_dirty() && self.write_wait.is_none() {
             self.write_now();
         }
+        self.session.is_none() || !self.is_dirty()
     }
 
     /// Há gravação pedida que ainda não chegou ao disco? (os testes esperam por isto)
@@ -2882,7 +2890,12 @@ impl KeysApp {
         }
         // A senha nova recifra o ARQUIVO: a ordem importa, então nada pode estar pendente quando o job lê o
         // disco (a espera é a mesma do fechamento; esta operação já é bloqueante pelo Argon2id).
-        self.flush_saves();
+        if !self.flush_saves() {
+            // O arquivo no disco está atrás da memória: recifrá-lo perderia a edição no trancar que vem depois.
+            let detail = self.save_err.clone().unwrap_or_default();
+            self.err = Some(format!("{}: {detail}", tr("the master password was not changed: the vault could not be saved")));
+            return;
+        }
         // A troca reserva a fila de gravação: uma edição feita durante o job não pode mandar um retrato com a
         // chave ANTIGA depois do arquivo recifrado.
         self.write_wait = Some(WriteWait::Rekey);

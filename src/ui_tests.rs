@@ -5304,3 +5304,47 @@ fn unlocking_after_locking_waits_for_the_pending_write_and_opens_the_last_edit()
     assert!(!harness.state().locked(), "destrancou");
     assert_eq!(item_by_id(harness.state(), &a)["favorite"], serde_json::Value::Bool(true), "o cofre aberto tem a última edição");
 }
+
+/// Trocar a senha com o save pendente falhando: a troca NÃO começa (o job recifraria o arquivo velho e o
+/// trancar apagaria a edição); o cofre continua aberto, sujo, com o erro do save na tela.
+#[test]
+fn changing_the_master_password_aborts_when_the_pending_save_fails() {
+    let mut app = unlocked("rekey-flush-fail", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("rekey-flush-fail");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let original = vault_read_only(Path::new(&app.path));
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    harness.state_mut().chg_old = "qa".into();
+    harness.state_mut().chg_new = "senha-nova".into();
+    harness.state_mut().chg_confirm = "senha-nova".into();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().change_master(&ctx);
+    assert!(harness.state().job_label.is_none(), "a troca não começa");
+    assert!(harness.state().write_wait.is_none(), "a fila continua livre");
+    assert!(!harness.state().locked(), "o cofre continua aberto");
+    assert!(harness.state().is_dirty(), "a edição continua por gravar");
+    assert!(harness.state().err.is_some(), "o erro aparece");
+    assert_eq!(item_by_id(harness.state(), &a)["favorite"], serde_json::Value::Bool(true));
+    vault_writable(Path::new(&harness.state().path), original);
+}
+
+/// Edição durante a troca de senha é recusada com aviso (em vez de sumir no trancar que vem depois).
+#[test]
+fn edits_are_refused_while_the_master_password_change_runs() {
+    let mut app = unlocked("rekey-refuse", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("rekey-refuse");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    app.write_wait = Some(crate::WriteWait::Rekey);
+    app.toggle_favorite(&a);
+    assert!(!app.is_dirty(), "nada foi aplicado");
+    assert_eq!(item_by_id(&app, &a)["favorite"], serde_json::Value::Bool(false), "a memória não mudou");
+    assert!(app.err.is_some(), "a recusa tem aviso");
+}
