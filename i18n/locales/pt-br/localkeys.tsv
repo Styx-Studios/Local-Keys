@@ -320,3 +320,5 @@ filter	All	Todos
 	there is no vault file path to save to	não há caminho do arquivo do cofre para salvar
 	A vault already exists at this path. Replace it?	Já existe um cofre neste caminho. Substituir?
 	Replace	Substituir
+	Lock without saving	Trancar sem salvar
+	the vault could not be saved	não deu para salvar o cofre

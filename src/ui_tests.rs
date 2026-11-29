@@ -1624,7 +1624,7 @@ fn a_failed_save_with_a_pending_conversion_keeps_the_vault_dirty_and_retries() {
     harness.run_steps(2);
     wait_writes_in(&mut harness);
     assert!(!harness.state().form_open, "o formulário fecha: a mudança já está na memória");
-    assert!(harness.state().err.is_some(), "o erro da gravação aparece na tela");
+    assert!(harness.state().save_err.is_some(), "o erro da gravação aparece na tela");
     assert!(harness.state().is_dirty(), "a conversão aplicada continua por gravar");
     assert_eq!(item_by_id(harness.state(), &id)["kind"], "note", "a memória fica com o tipo novo");
     assert_eq!(std::fs::read(&harness.state().path).expect("cofre em disco"), antes, "o arquivo antigo fica intacto");
@@ -1661,7 +1661,7 @@ fn a_failed_save_of_a_plain_edit_keeps_the_vault_dirty_and_retries() {
     harness.run_steps(2);
     wait_writes_in(&mut harness);
     assert!(!harness.state().form_open, "o formulário fecha: a edição já está na memória");
-    assert!(harness.state().err.is_some(), "o erro da gravação aparece na tela");
+    assert!(harness.state().save_err.is_some(), "o erro da gravação aparece na tela");
     assert!(harness.state().is_dirty(), "a edição continua por gravar");
     assert_eq!(item_by_id(harness.state(), &id)["name"], "192.168.1.34 editado", "a edição fica na memória");
     assert_eq!(std::fs::read(&harness.state().path).expect("cofre em disco"), antes, "o arquivo antigo fica intacto");
@@ -4265,7 +4265,7 @@ fn a_failed_merge_persist_keeps_the_merge_dirty_and_retries() {
     click_labelled_button(&mut harness, "Merge");
     wait_writes_in(&mut harness);
 
-    assert!(harness.state().err.is_some(), "a falha da gravação aparece");
+    assert!(harness.state().save_err.is_some(), "a falha da gravação aparece");
     assert!(harness.state().is_dirty(), "a junção aplicada na memória continua por gravar");
     assert_ne!(harness.state().raw.as_ref(), Some(&before), "a memória fica com o cofre juntado");
     let items = harness.state().raw.as_ref().and_then(|raw| raw["items"].as_array()).expect("itens do juntado");
@@ -5648,4 +5648,83 @@ fn enter_unlocks_only_from_the_master_password_field() {
     harness.run_steps(2);
     press(&mut harness, egui::Key::Enter, egui::Modifiers::NONE);
     assert!(harness.state().master.is_empty(), "Enter na senha mestra destranca");
+}
+
+/// Trancar com a gravação falhando NÃO tranca: o cofre fica aberto e sujo, o aviso aparece com "Lock without
+/// saving"; essa escolha explícita é que tranca.
+#[test]
+fn locking_with_a_failing_save_keeps_the_vault_open_until_lock_without_saving() {
+    let mut app = unlocked("lock-fail", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("lock-fail");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let original = vault_read_only(Path::new(&app.path));
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    wait_writes_in(&mut harness);
+    click_labelled_button(&mut harness, "Lock");
+    assert!(!harness.state().locked(), "o cofre sujo não tranca");
+    assert!(harness.state().is_dirty(), "a edição continua na memória");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Unsaved changes").is_some(), "o aviso aparece");
+    click_labelled_button(&mut harness, "Lock without saving");
+    assert!(harness.state().locked(), "a escolha explícita tranca");
+    vault_writable(Path::new(&harness.state().path), original);
+}
+
+/// Trancar com a gravação em curso e boa: espera, grava e tranca (nada se perde).
+#[test]
+fn locking_with_a_good_pending_save_flushes_and_locks() {
+    let mut app = unlocked("lock-ok", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("lock-ok");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let key = app.session.as_ref().expect("sessão").key_bytes();
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    click_labelled_button(&mut harness, "Lock");
+    assert!(harness.state().locked());
+    let disco = abrir_com_chave(&key, Path::new(&harness.state().path));
+    assert_eq!(item_no_disco(&disco, &a)["favorite"], serde_json::Value::Bool(true), "a edição chegou ao disco antes de trancar");
+}
+
+/// Sempre que o `flush_saves` devolve `false` há um `save_err` (o aviso e o botão de escape aparecem), mesmo
+/// quando a falha não vem de uma gravação (caminho vazio).
+#[test]
+fn a_blocked_flush_always_leaves_a_save_error_for_the_banner() {
+    let mut app = unlocked("flush-no-path", Prefs::new("en", ThemeMode::Dark));
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    app.flush_saves();
+    // Suja o cofre sem passar por gravação nenhuma: só o caminho vazio impede o `flush_saves`.
+    app.state_version = app.state_version.wrapping_add(1);
+    app.save_err = None;
+    app.path = String::new();
+    assert!(!app.flush_saves(), "o cofre continua sujo");
+    assert!(app.save_err.is_some(), "o aviso tem o que mostrar");
+}
+
+/// O erro do save aparece uma vez só: no aviso, não repetido na linha de erro.
+#[test]
+fn a_save_error_is_shown_once_not_in_the_banner_and_the_error_line() {
+    let mut app = unlocked("save-err-once", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("save-err-once");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let original = vault_read_only(Path::new(&app.path));
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    wait_writes_in(&mut harness);
+    assert!(harness.state().save_err.is_some());
+    assert!(harness.state().err.is_none(), "o texto do save não vai também para `err`: {:?}", harness.state().err);
+    vault_writable(Path::new(&harness.state().path), original);
 }

@@ -1350,6 +1350,8 @@ struct KeysApp {
     save_err: Option<String>,
     /// O fechamento foi cancelado porque o save final falhou: o aviso oferece "Quit without saving".
     quit_blocked: bool,
+    /// O trancar foi barrado porque o save falhou: o aviso oferece "Lock without saving".
+    lock_blocked: bool,
     /// A pessoa escolheu fechar sem salvar.
     force_quit: bool,
     /// Desde quando há gravação em andamento (o status "Saving…" só aparece depois de um tempo).
@@ -1515,6 +1517,7 @@ impl KeysApp {
             session_epoch: 0,
             save_err: None,
             quit_blocked: false,
+            lock_blocked: false,
             force_quit: false,
             write_started: None,
             rekey_path: None,
@@ -1648,6 +1651,8 @@ impl KeysApp {
         self.saved_version = 0;
         self.session_epoch = self.session_epoch.wrapping_add(1);
         self.save_err = None;
+        self.lock_blocked = false;
+        self.quit_blocked = false;
         self.write_wait = None;
         self.session = None;
         self.raw = None;
@@ -2061,10 +2066,8 @@ impl KeysApp {
                             self.request_save();
                         }
                     }
-                    Err(error) => {
-                        self.save_err = Some(error.clone());
-                        self.err = Some(error);
-                    }
+                    // O erro do save aparece no aviso "Unsaved changes" (não também na linha de erro).
+                    Err(error) => self.save_err = Some(error),
                 }
             }
             save::Tag::Rekey { epoch } => {
@@ -2189,6 +2192,7 @@ impl KeysApp {
         };
         let path = PathBuf::from(self.path.trim());
         if path.as_os_str().is_empty() {
+            self.save_err = Some(tr("there is no vault file path to save to").into());
             return;
         }
         let version = self.state_version;
@@ -2205,10 +2209,7 @@ impl KeysApp {
                 }
                 self.save_err = None;
             }
-            Err(error) => {
-                self.save_err = Some(error.clone());
-                self.err = Some(error);
-            }
+            Err(error) => self.save_err = Some(error),
         }
     }
 
@@ -2233,7 +2234,22 @@ impl KeysApp {
         if self.session.is_some() && self.is_dirty() && self.write_wait.is_none() {
             self.write_now();
         }
-        self.session.is_none() || !self.is_dirty()
+        let clean = self.session.is_none() || !self.is_dirty();
+        if !clean && self.save_err.is_none() {
+            // O aviso e o botão de escape dependem do `save_err`: nunca fica sujo sem dizer por quê.
+            self.save_err = Some(tr("the vault could not be saved").into());
+        }
+        clean
+    }
+
+    /// Tranca com segurança: grava o que falta ANTES. Se o cofre continua sujo (a gravação falhou), NÃO tranca —
+    /// o aviso "Unsaved changes" oferece "Lock without saving", a escolha explícita de perder a edição.
+    fn request_lock(&mut self) {
+        if self.flush_saves() {
+            self.lock();
+        } else {
+            self.lock_blocked = true;
+        }
     }
 
     /// Há gravação pedida que ainda não chegou ao disco? (os testes esperam por isto)
@@ -5551,7 +5567,7 @@ impl KeysApp {
                     self.new_kind_open = true;
                 }
                 if pill(ui, tr("Lock"), false).clicked() {
-                    self.lock();
+                    self.request_lock();
                 }
                 // O que se faz de vez em quando com o cofre aberto (e é sensível) fica no ⋯, fora da linha do dia a dia.
                 // Popup::menu (e não MenuButton): o teclado completo funciona nele — as setas movem o
@@ -5738,6 +5754,9 @@ impl KeysApp {
                 if self.write_wait.is_none() && pill(ui, tr("Save"), true).clicked() {
                     self.request_save();
                 }
+                if self.lock_blocked && pill(ui, tr("Lock without saving"), false).clicked() {
+                    self.lock();
+                }
                 if self.quit_blocked && pill(ui, tr("Quit without saving"), false).clicked() {
                     self.force_quit = true;
                     self.quit.store(true, Ordering::Relaxed);
@@ -5746,6 +5765,7 @@ impl KeysApp {
             ui.add_space(6.0);
         } else {
             self.quit_blocked = false;
+            self.lock_blocked = false;
         }
         // "Saving…" só quando a gravação demora: sem isso, a de cofre pequeno piscaria a cada edição.
         let writing = self.save_busy_now();
