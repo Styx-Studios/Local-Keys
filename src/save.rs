@@ -24,8 +24,19 @@ use localkeys_core::{crypto::SaveKey, vault};
 /// já foi trancado/trocado chega com a época antiga e é ignorado.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tag {
-    Snapshot { epoch: u64, version: u64 },
-    Special,
+    Snapshot {
+        epoch: u64,
+        version: u64,
+    },
+    /// Sincronizar ou copiar: o resultado só vale na sessão que pediu.
+    Special {
+        epoch: u64,
+    },
+    /// A troca de senha: o arquivo recifrado. Mesmo de uma sessão antiga, o resultado ok ainda invalida a chave
+    /// do desbloqueio rápido (ela vem do salt antigo).
+    Rekey {
+        epoch: u64,
+    },
 }
 
 /// O conteúdo do arquivo.
@@ -278,10 +289,14 @@ mod tests {
         let mut writer = Writer::new();
         let raw = serde_json::json!({"version": 1, "folders": [], "items": []});
         writer
-            .start(Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path], verify: false }, Tag::Special, egui::Context::default())
+            .start(
+                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path], verify: false },
+                Tag::Special { epoch: 0 },
+                egui::Context::default(),
+            )
             .expect("sobe a thread");
         let done = writer.wait().expect("resultado");
-        assert_eq!(done.tag, Tag::Special);
+        assert_eq!(done.tag, Tag::Special { epoch: 0 });
         assert!(done.result.is_err(), "sem pasta não grava");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -299,7 +314,7 @@ mod tests {
         writer
             .start(
                 Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path.clone()], verify: false },
-                Tag::Special,
+                Tag::Special { epoch: 0 },
                 egui::Context::default(),
             )
             .expect("sobe a thread");
@@ -321,7 +336,11 @@ mod tests {
         let mut writer = Writer::new();
         let raw = serde_json::json!({"version": 1, "folders": [], "items": []});
         writer
-            .start(Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path], verify: true }, Tag::Special, egui::Context::default())
+            .start(
+                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path], verify: true },
+                Tag::Special { epoch: 0 },
+                egui::Context::default(),
+            )
             .expect("sobe a thread");
         assert!(writer.wait().is_some_and(|done| done.result.is_ok()));
         let _ = std::fs::remove_dir_all(&dir);

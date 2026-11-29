@@ -5452,3 +5452,76 @@ fn quitting_with_a_clean_vault_closes() {
     harness.step();
     assert!(close_sent(&harness));
 }
+
+/// Uma ordem especial (cópia/sincronização) que esperava na fila quando o cofre trancou não pode gravar depois
+/// nem ter o resultado tomado pela operação seguinte: o trancar a descarta.
+#[test]
+fn locking_drops_the_queued_special_writes() {
+    let mut app = unlocked("lock-special", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("lock-special");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().toggle_favorite(&a);
+    run_until_held(&mut harness);
+    let copia = dir.join("copia.tkeys");
+    let write = crate::save::Write { body: crate::save::Body::Sealed(b"x".to_vec()), targets: vec![copia.clone()], verify: false };
+    harness.state_mut().enqueue_special(write, crate::WriteWait::Carry { destino: copia.clone(), version: 1 });
+    harness.state_mut().lock();
+    assert!(harness.state().write_queue.is_empty(), "nenhuma ordem especial sobra na fila");
+    hold.release();
+    wait_writes_in(&mut harness);
+    assert!(!copia.exists(), "a cópia pedida antes de trancar não foi gravada");
+}
+
+/// O retrato que esperava a vez antes de trancar sobrevive a um destrancar + edição: o pedido novo só
+/// substitui retratos da MESMA sessão.
+#[test]
+fn a_new_request_does_not_drop_a_queued_snapshot_of_the_previous_session() {
+    let mut app = unlocked("epoch-retain", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("epoch-retain");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    let b = item_id(&app, "1lib.sk");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().toggle_favorite(&a); // em andamento
+    run_until_held(&mut harness);
+    harness.state_mut().delete_item(&b); // espera a vez, na sessão antiga
+    let raw = harness.state().raw.clone().expect("cofre");
+    harness.state_mut().lock();
+    harness.state_mut().adopt(crate::crypto::test_session(), raw);
+    harness.state_mut().toggle_favorite(&a); // sessão nova
+    assert_eq!(harness.state().write_queue.len(), 2, "o retrato antigo e o novo esperam a vez");
+    hold.release();
+    wait_writes_in(&mut harness);
+}
+
+/// Trancar com a troca de senha no meio: o resultado tardio do arquivo recifrado ainda invalida a chave do
+/// desbloqueio rápido (ela foi derivada do salt antigo).
+#[test]
+fn a_late_rekey_result_still_invalidates_the_quick_unlock_key() {
+    let mut app = unlocked("late-rekey", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("late-rekey");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let path = app.path.clone();
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    let write = crate::save::Write { body: crate::save::Body::Sealed(b"x".to_vec()), targets: vec![PathBuf::from(&path)], verify: false };
+    harness.state_mut().enqueue_special(write, crate::WriteWait::Rekey);
+    run_until_held(&mut harness);
+    harness.state_mut().lock();
+    hold.release();
+    wait_writes_in(&mut harness);
+    assert_eq!(harness.state().quick_invalidated, vec![path], "a chave do keyring foi invalidada");
+}

@@ -1021,6 +1021,7 @@ fn last_path() -> Option<String> {
 /// derivada do salt ANTIGO (a troca de senha recifra com salt novo), então ela
 /// não abre mais o cofre.
 #[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))] // nos testes `invalidate_quick` só registra
 fn invalidate_quick_key(path: &str) {
     if path.is_empty() {
         return;
@@ -1031,6 +1032,7 @@ fn invalidate_quick_key(path: &str) {
 }
 
 #[cfg(not(windows))]
+#[cfg_attr(test, allow(dead_code))]
 fn invalidate_quick_key(_path: &str) {}
 
 // ── bandeja (Windows) ──────────────────────────────────────────────────────
@@ -1348,6 +1350,8 @@ struct KeysApp {
     force_quit: bool,
     /// Desde quando há gravação em andamento (o status "Saving…" só aparece depois de um tempo).
     write_started: Option<std::time::Instant>,
+    /// O arquivo da troca de senha em gravação (para invalidar a chave do desbloqueio rápido no resultado).
+    rekey_path: Option<String>,
     /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
     app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
@@ -1390,6 +1394,9 @@ struct KeysApp {
     /// Quantas gravações deram certo (só nos testes: afirma que o lote grava UMA vez).
     #[cfg(test)]
     pub(crate) persist_count: usize,
+    /// Os caminhos cuja chave do desbloqueio rápido foi invalidada (só nos testes: o keyring real não é tocado).
+    #[cfg(test)]
+    pub(crate) quick_invalidated: Vec<String>,
 }
 
 impl KeysApp {
@@ -1504,6 +1511,7 @@ impl KeysApp {
             quit_blocked: false,
             force_quit: false,
             write_started: None,
+            rekey_path: None,
             app_ctx: egui::Context::default(),
             #[cfg(windows)]
             _tray: None,
@@ -1524,6 +1532,8 @@ impl KeysApp {
             state_file: config_dir(APP_ID).join("state.json"),
             #[cfg(test)]
             persist_count: 0,
+            #[cfg(test)]
+            quick_invalidated: Vec::new(),
         }
     }
 
@@ -1625,6 +1635,9 @@ impl KeysApp {
         // com ele se apaga sozinha depois de selar (a sessão da interface sai AGORA). O resultado tardio é
         // ignorado aqui; o retrato que esperava a vez segue para a thread, para a última edição não se perder.
         self.inflight_write = None;
+        // Ordens de sincronizar/copiar que esperavam a vez morrem com a sessão (a de trocar a senha é um arquivo
+        // já recifrado: segue, e o resultado dela ainda invalida a chave do desbloqueio rápido).
+        self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Special { .. }));
         self.state_version = 0;
         self.saved_version = 0;
         self.session_epoch = self.session_epoch.wrapping_add(1);
@@ -1944,8 +1957,10 @@ impl KeysApp {
             return;
         }
         // Os retratos que ainda não saíram são versões antigas desta: sai só o mais novo.
-        self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Snapshot { .. }));
-        let tag = save::Tag::Snapshot { epoch: self.session_epoch, version: self.state_version };
+        // Só os da MESMA sessão: o retrato que esperava a vez antes de trancar ainda tem de chegar ao disco.
+        let epoch = self.session_epoch;
+        self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Snapshot { epoch: queued, .. } if *queued == epoch));
+        let tag = save::Tag::Snapshot { epoch, version: self.state_version };
         self.write_queue
             .push_back((save::Write { body: save::Body::Vault { raw, key: session.save_key() }, targets: vec![path], verify: false }, tag));
         self.pump_writes();
@@ -1954,9 +1969,18 @@ impl KeysApp {
     /// Enfileira uma gravação ESPECIAL (trocar senha, sincronizar, copiar). Uma por vez, por contrato: o
     /// `write_wait` já diz qual é.
     fn enqueue_special(&mut self, write: save::Write, wait: WriteWait) {
-        // O retrato pendente é mais antigo do que o que esta ordem grava: não precisa sair.
-        self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Snapshot { .. }));
-        self.write_queue.push_back((write, save::Tag::Special));
+        // O retrato pendente DESTA sessão é mais antigo do que o que esta ordem grava: não precisa sair.
+        let current = self.session_epoch;
+        self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Snapshot { epoch, .. } if *epoch == current));
+        let epoch = self.session_epoch;
+        let tag = match wait {
+            WriteWait::Rekey => {
+                self.rekey_path = write.targets.first().map(|path| path.display().to_string());
+                save::Tag::Rekey { epoch }
+            }
+            WriteWait::Sync | WriteWait::Carry { .. } => save::Tag::Special { epoch },
+        };
+        self.write_queue.push_back((write, tag));
         self.write_wait = Some(wait);
         self.pump_writes();
     }
@@ -1984,11 +2008,9 @@ impl KeysApp {
     /// Drena o resultado da gravação no início do quadro e segue a fila.
     fn poll_writes(&mut self) {
         if let Some(done) = self.writer.poll() {
-            let expected = self.inflight_write == Some(done.tag);
             self.inflight_write = None;
-            if expected {
-                self.on_write_done(done);
-            }
+            // Um resultado de sessão antiga também passa: o `on_write_done` decide o que ainda vale dele.
+            self.on_write_done(done);
         }
         self.pump_writes();
     }
@@ -2023,28 +2045,50 @@ impl KeysApp {
                     }
                 }
             }
-            save::Tag::Special => {
-                let Some(wait) = self.write_wait.take() else {
-                    return;
-                };
-                match wait {
-                    WriteWait::Rekey => match done.result {
-                        Ok(size) => {
-                            let path = self.path.trim().to_string();
+            save::Tag::Rekey { epoch } => {
+                let current = epoch == self.session_epoch;
+                match done.result {
+                    Ok(size) => {
+                        // A chave do keyring foi derivada do salt antigo: invalida mesmo se o cofre já foi trancado.
+                        if let Some(path) = self.rekey_path.take() {
+                            self.invalidate_quick(&path);
+                        }
+                        if current {
+                            self.write_wait = None;
                             self.vault_bytes = size;
                             // A sessão em memória foi derivada do salt ANTIGO: trancar força o destrancar com
                             // a senha nova (como no oficial).
                             self.lock();
-                            // A chave do keyring foi derivada do salt antigo.
-                            invalidate_quick_key(&path);
                             self.quick_ativa = false;
                             self.err = None;
                             let msg = tr("master password changed").to_string();
                             self.notice(msg);
                         }
+                    }
+                    Err(error) => {
+                        self.rekey_path = None;
                         // O arquivo não mudou: o cofre continua destrancado com a senha antiga.
-                        Err(error) => self.err = Some(error),
-                    },
+                        if current {
+                            self.write_wait = None;
+                            self.err = Some(error);
+                        }
+                    }
+                }
+                if current && self.is_dirty() && self.session.is_some() && self.write_wait.is_none() {
+                    self.request_save();
+                }
+            }
+            save::Tag::Special { epoch } => {
+                // Ordem de uma sessão que já foi trancada/trocada: o efeito dela não vale aqui.
+                if epoch != self.session_epoch {
+                    return;
+                }
+                let Some(wait) = self.write_wait.take() else {
+                    return;
+                };
+                match wait {
+                    // A troca de senha tem tag própria (`Tag::Rekey`).
+                    WriteWait::Rekey => {}
                     WriteWait::Sync => match done.result {
                         Ok(size) => self.adopt_synced(size),
                         Err(error) => self.err = Some(format!("{}: {error}", tr("could not write the copy"))),
@@ -2072,6 +2116,14 @@ impl KeysApp {
                 }
             }
         }
+    }
+
+    /// Invalida a chave do desbloqueio rápido do cofre (nos testes só registra: o keyring real não é tocado).
+    fn invalidate_quick(&mut self, path: &str) {
+        #[cfg(test)]
+        self.quick_invalidated.push(path.to_string());
+        #[cfg(not(test))]
+        invalidate_quick_key(path);
     }
 
     /// Adota o cofre juntado da sincronização (as duas cópias já estão no disco com ele).
@@ -2148,11 +2200,8 @@ impl KeysApp {
                 let Some(done) = self.writer.wait() else {
                     break;
                 };
-                let expected = self.inflight_write == Some(done.tag);
                 self.inflight_write = None;
-                if expected {
-                    self.on_write_done(done);
-                }
+                self.on_write_done(done);
             }
             self.pump_writes();
             if self.inflight_write.is_none() && !self.writer.is_busy() {
