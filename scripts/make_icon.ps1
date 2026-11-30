@@ -3,7 +3,7 @@
 # (estilo da suite), e gera icon.ico + icons/icon.png + icons/icon-1024.png.
 Add-Type -AssemblyName System.Drawing
 
-$root = "C:\Dev\underworld-apps\local-keys"
+$root = "C:\Dev\Styx-Studios\local-keys"
 $size = 1024
 
 function New-Canvas([int]$s) {
