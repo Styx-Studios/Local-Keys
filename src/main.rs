@@ -30,6 +30,9 @@ mod size_limit;
 mod theme;
 #[cfg(any(windows, test))]
 mod tray;
+// Só o Windows tem bandeja; nos testes, a lógica pura roda em qualquer SO.
+#[cfg(any(windows, test))]
+mod tray_art;
 
 #[cfg(windows)]
 mod winctl;
@@ -55,9 +58,9 @@ use zeroize::Zeroizing;
 #[cfg(windows)]
 use tray::TrayCmd;
 #[cfg(windows)]
-use tray_icon::menu::{Menu, MenuItem};
+use tray_icon::TrayIconBuilder;
 #[cfg(windows)]
-use tray_icon::{TrayIcon, TrayIconBuilder};
+use tray_icon::menu::{Menu, MenuItem};
 
 const APP_ID: &str = "local-keys";
 #[cfg(windows)]
@@ -1037,8 +1040,8 @@ fn invalidate_quick_key(_path: &str) {}
 
 // ── bandeja (Windows) ──────────────────────────────────────────────────────
 
-/// Sobe a bandeja + a thread que atende os comandos dela. Devolve o `TrayIcon`
-/// (que o app segura vivo) e a flag de quit lida no `update`.
+/// Sobe a bandeja + a thread que atende os comandos dela. Devolve a bandeja
+/// (que o app segura viva; o ícone mora na thread dele, ver `tray_art`) e a flag de quit lida no `update`.
 ///
 /// A thread é obrigatória: com a janela oculta o eframe congela (sem WM_PAINT
 /// não há frame), então os handlers do tray-icon não podem depender do
@@ -1046,52 +1049,42 @@ fn invalidate_quick_key(_path: &str) {}
 /// "mostrar + flag de quit": o update, com a janela visível, faz o
 /// `ViewportCommand::Close` — caminho limpo do winit 0.30.
 #[cfg(windows)]
-fn spawn_tray() -> (Option<TrayIcon>, Arc<AtomicBool>) {
+fn spawn_tray() -> (Option<tray_art::Host>, Arc<AtomicBool>) {
     let (tx, rx) = std::sync::mpsc::channel::<TrayCmd>();
     let quit = Arc::new(AtomicBool::new(false));
 
-    let show = MenuItem::with_id("show", tr("Show/Hide"), true, None);
-    let quit_item = MenuItem::with_id("quit", tr("Exit"), true, None);
-    let menu = Menu::new();
-    let _ = menu.append(&show);
-    let _ = menu.append(&quit_item);
-    let tray = tray::configure(TrayIconBuilder::new())
-        .with_menu(Box::new(menu))
-        .with_tooltip("Local Keys")
-        .with_icon(tray_icon().expect("ícone rgba"))
-        .build();
+    {
+        // Os handlers são globais do tray-icon: valem para o ícone da outra thread.
+        use tray_icon::menu::MenuEvent;
+        use tray_icon::{MouseButtonState, TrayIconEvent};
+        let click_tx = tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
+            if let TrayIconEvent::Click { button, button_state, .. } = ev {
+                let released = button_state == MouseButtonState::Up;
+                if let Some(cmd) = tray::click_cmd(button.into(), released) {
+                    let _ = click_tx.send(cmd);
+                }
+            }
+        }));
+        let menu_tx = tx.clone();
+        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+            if let Some(cmd) = tray::menu_cmd(ev.id.0.as_str()) {
+                let _ = menu_tx.send(cmd);
+            }
+        }));
+    }
 
-    let tray = match tray {
-        Ok(t) => {
-            {
-                use tray_icon::{MouseButtonState, TrayIconEvent};
-                let tx = tx.clone();
-                tray_icon::TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
-                    if let TrayIconEvent::Click { button, button_state, .. } = ev {
-                        let released = button_state == MouseButtonState::Up;
-                        if let Some(cmd) = tray::click_cmd(button.into(), released) {
-                            let _ = tx.send(cmd);
-                        }
-                    }
-                }));
-            }
-            {
-                use tray_icon::menu::MenuEvent;
-                let tx = tx.clone();
-                MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-                    if let Some(cmd) = tray::menu_cmd(ev.id.0.as_str()) {
-                        let _ = tx.send(cmd);
-                    }
-                }));
-            }
-            Some(t)
-        }
-        Err(e) => {
-            // Sem bandeja o app segue abrindo normal (o X fecha de verdade).
-            eprintln!("bandeja: não deu para criar: {e}");
-            None
-        }
-    };
+    // Menu e ícone não são `Send`: o builder nasce na thread da bandeja, que põe o ícone do
+    // tamanho e do tema da barra. Sem bandeja o app segue abrindo normal (o X fecha de verdade).
+    let (show_label, quit_label) = (tr("Show/Hide").to_string(), tr("Exit").to_string());
+    let tray = tray_art::spawn("keys-tray-icon", move || {
+        let show = MenuItem::with_id("show", show_label, true, None);
+        let quit_item = MenuItem::with_id("quit", quit_label, true, None);
+        let menu = Menu::new();
+        let _ = menu.append(&show);
+        let _ = menu.append(&quit_item);
+        tray::configure(TrayIconBuilder::new()).with_menu(Box::new(menu)).with_tooltip("Local Keys")
+    });
 
     let quit_flag = quit.clone();
     std::thread::Builder::new()
@@ -1130,16 +1123,6 @@ fn spawn_tray() -> (Option<TrayIcon>, Arc<AtomicBool>) {
         .expect("spawn keys-tray");
 
     (tray, quit)
-}
-
-/// Ícone da bandeja: carregado do `icon.ico` embutido (o mesmo do exe/janela).
-#[cfg(windows)]
-fn tray_icon() -> Option<tray_icon::Icon> {
-    let icon_bytes = include_bytes!("../icon.ico");
-    let img = image::load_from_memory(icon_bytes).ok()?;
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    tray_icon::Icon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
 /// Aplica a janela-mãe do app a um seletor nativo: o `set_parent` do rfd pede o `HasWindowHandle` e o
@@ -1362,7 +1345,7 @@ struct KeysApp {
     app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
     #[cfg(windows)]
-    _tray: Option<TrayIcon>,
+    _tray: Option<tray_art::Host>,
     /// "Sair" da bandeja: o update responde com `ViewportCommand::Close`
     /// (o único caminho que encerra de verdade).
     quit: Arc<AtomicBool>,

@@ -106,7 +106,16 @@ tray-icon = "0.24"
 # Controle da janela fora do ciclo de pintura — janela oculta não recebe
 # WM_PAINT no Windows, o eframe congela; a thread da bandeja acorda a
 # janela com ShowWindow direto (ver winctl.rs).
-windows = { version = "0.58", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation"] }
+# Registry + HiDpi + Threading: tema e escala da barra de tarefas para o ícone da bandeja, na
+# thread dela (`tray_art.rs`).
+windows = { version = "0.58", features = [
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_UI_HiDpi",
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
 
 [profile.release]
 opt-level = 3

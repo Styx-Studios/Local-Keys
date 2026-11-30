@@ -116,7 +116,7 @@ mod tests {
         let main = include_str!("main.rs");
         let start = main.find("fn spawn_tray()").expect("spawn_tray");
         let rest = &main[start..];
-        let body = rest.split_once("fn tray_icon()").expect("tray_icon, que vem depois").0;
+        let body = rest.split_once("\n}\n").expect("o fim de spawn_tray").0;
         let code: String = body.lines().map(|line| line.split_once("//").map_or(line, |(code, _)| code)).collect();
         let builders = code.matches("TrayIconBuilder::new()").count();
         assert_eq!(builders, 1, "spawn_tray monta a bandeja num builder só");
