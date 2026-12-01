@@ -185,6 +185,7 @@
 	Search commands ({shortcut})	Buscar comandos ({shortcut})
 	No command matches.	Ningún comando coincide.
 	Check for Updates…	Buscar actualizaciones…
+	Check for updates at startup	Buscar actualizaciones al abrir
 	About Local Keys	Acerca de Local Keys
 	version {version}	versión {version}
 	You are on the newest version.	Estás en la versión más reciente.

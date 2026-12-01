@@ -370,6 +370,27 @@ fn the_gear_opens_settings_with_language_and_theme() {
     assert!(!harness.state().settings_open);
 }
 
+/// A engrenagem abre as Configurações; a caixa "Check for updates at startup" vem marcada e, desmarcada,
+/// desliga e grava a verificação do arranque (o check manual continua no mesmo diálogo).
+#[test]
+fn unchecking_the_startup_update_check_turns_it_off() {
+    let mut harness = harness(app("startup-check", Prefs::new("en", ThemeMode::Dark)));
+    click_bar(&mut harness, GEAR);
+    {
+        let checkbox = harness.get_by_label("Check for updates at startup");
+        assert_eq!(checkbox.accesskit_node().data().toggled(), Some(Toggled::True), "ligada por padrão");
+        checkbox.click_accesskit();
+    }
+    harness.run_steps(2);
+    assert_eq!(harness.get_by_label("Check for updates at startup").accesskit_node().data().toggled(), Some(Toggled::False));
+    assert!(!harness.state().prefs.check_updates_at_startup);
+    // O caminho de gravação é o mesmo do idioma e do tema: o config.json de teste guarda a escolha.
+    let saved = Prefs::load_from(&harness.state().config_file);
+    assert!(!saved.check_updates_at_startup);
+    // O "Check for Updates…" continua disponível para a verificação manual.
+    harness.get_by_label("Check for Updates…");
+}
+
 /// A lupa e o Ctrl+K abrem a paleta; Enter roda o comando escolhido.
 #[test]
 fn the_search_icon_and_ctrl_k_open_the_palette_and_run_a_command() {
@@ -443,6 +464,16 @@ fn the_unlock_fields_fit_the_narrow_window() {
     for rect in &fields {
         assert!(rect.min.x >= 0.0 && rect.max.x <= 340.0, "campo fora da janela: {rect:?}");
     }
+}
+
+/// A verificação do arranque obedece à opção de Configurações: ligada por padrão, não roda quando a
+/// pessoa a desliga. (A decisão é testada isolada: chamá-la de verdade dispara uma consulta de rede.)
+#[test]
+fn the_startup_update_check_follows_the_preference() {
+    let prefs = Prefs::new("en", ThemeMode::Dark);
+    assert!(KeysApp::wants_the_startup_update_check(&prefs), "desligada por padrão");
+    let prefs = Prefs { check_updates_at_startup: false, ..prefs };
+    assert!(!KeysApp::wants_the_startup_update_check(&prefs), "rodaria com a opção desligada");
 }
 
 /// Os campos de senha se anunciam pelo rótulo (leitor de tela).
