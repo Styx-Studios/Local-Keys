@@ -6,7 +6,7 @@
 
 <p align="center">
   A password manager for Windows, Linux and Android. Your vault is one encrypted file that you keep; no account, no cloud.<br>
-  <a href="https://github.com/Anon5T4R/Local-Keys/releases/latest">Download</a> ·
+  <a href="https://github.com/Styx-Studios/Local-Keys/releases/latest">Download</a> ·
   <a href="#how-your-vault-is-protected">How the vault is protected</a> ·
   <a href="#where-it-comes-from">Where it comes from</a> ·
   <a href="#how-it-is-made">How it is made</a>
@@ -82,7 +82,7 @@ password, the vault cannot be recovered; that is the point.
 
 Windows 10/11 (x64): `.msi` installer or portable `.zip`. Linux (x86_64): `.AppImage`, `.tar.gz`,
 `.deb`, `.rpm` or Arch package. Android: `.apk`. All in
-[Releases](https://github.com/Anon5T4R/Local-Keys/releases). macOS is not published.
+[Releases](https://github.com/Styx-Studios/Local-Keys/releases). macOS is not published.
 
 Each desktop file is signed with [minisign](https://jedisct1.github.io/minisign/), the same key as
 every Local app; the Android `.apk` is signed with the app's release key.
@@ -111,7 +111,7 @@ moved into [`android/`](android/), where it now uses the shared Rust core.
 ## Build from source
 
 ```sh
-git clone https://github.com/Anon5T4R/Local-Keys
+git clone https://github.com/Styx-Studios/Local-Keys
 cd Local-Keys
 cargo run --release      # the desktop app
 cargo xtask ci           # all local checks
