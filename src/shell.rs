@@ -57,7 +57,8 @@ impl KeysApp {
         }
     }
 
-    /// Configurações: idioma, tema, esquecer a chave rápida e a seção Sobre (versão, repositório, atualizações).
+    /// Configurações: idioma, tema, a verificação de atualização ao abrir, esquecer a chave rápida e a seção
+    /// Sobre (versão, repositório, atualizações).
     pub(crate) fn settings_modal(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -68,6 +69,7 @@ impl KeysApp {
         let language = self.prefs.language.clone();
         let mut new_language = language.clone();
         let mut mode = self.prefs.mode();
+        let mut check_updates_at_startup = self.prefs.check_updates_at_startup;
         let status = self.updater.status().clone();
         let quick = self.quick_ativa;
         let resp = egui::Modal::new(egui::Id::unique("settings")).frame(modal_frame(ctx)).show(ctx, |ui| {
@@ -104,6 +106,10 @@ impl KeysApp {
                         ui.selectable_value(&mut mode, choice, tr(choice.label()));
                     }
                 });
+                ui.end_row();
+                // Desligada, o check do arranque não roda; o botão "Check for Updates…" continua.
+                let label = ui.label(tr("Check for updates at startup"));
+                ui.checkbox(&mut check_updates_at_startup, "").labelled_by(label.id);
                 ui.end_row();
             });
             if quick {
@@ -143,6 +149,10 @@ impl KeysApp {
         }
         if self.prefs.mode() != mode {
             self.set_mode(ctx, mode);
+        }
+        if self.prefs.check_updates_at_startup != check_updates_at_startup {
+            self.prefs.check_updates_at_startup = check_updates_at_startup;
+            self.save_prefs();
         }
         if forget {
             self.forget_quick_key();

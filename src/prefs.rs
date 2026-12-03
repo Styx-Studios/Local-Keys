@@ -1,4 +1,5 @@
-//! As preferências do app (idioma, tema e a pasta lembrada da lista) num JSON pequeno na pasta de config:
+//! As preferências do app (idioma, tema, a pasta lembrada da lista e a verificação de atualização ao abrir) num
+//! JSON pequeno na pasta de config:
 //! `%APPDATA%\localkeys` no Windows, `$XDG_CONFIG_HOME/localkeys` ou `~/.config/localkeys` fora dele. Nada do
 //! cofre mora aqui.
 //!
@@ -24,6 +25,15 @@ pub struct Prefs {
     /// nela quando a pasta ainda existe. Nunca é gravado no `.tkeys`.
     #[serde(default)]
     pub folder: Option<String>,
+    /// Procurar uma release nova ao abrir o app. Ligada por padrão: a consulta do arranque roda e o prompt do
+    /// updater abre se houver release nova. Desligada, a consulta não roda (o "Check for Updates…" das
+    /// Configurações continua funcionando).
+    #[serde(default = "default_check_updates")]
+    pub check_updates_at_startup: bool,
+}
+
+fn default_check_updates() -> bool {
+    true
 }
 
 fn auto_language() -> String {
@@ -36,7 +46,7 @@ fn default_theme() -> String {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { language: auto_language(), theme: default_theme(), folder: None }
+        Self { language: auto_language(), theme: default_theme(), folder: None, check_updates_at_startup: default_check_updates() }
     }
 }
 
@@ -44,7 +54,7 @@ impl Prefs {
     /// Preferências de um idioma e um modo (os testes montam o app com elas).
     #[cfg(test)]
     pub fn new(language: &str, theme: craft_icons::ThemeMode) -> Self {
-        Self { language: language.to_string(), theme: theme.id().to_string(), folder: None }
+        Self { language: language.to_string(), theme: theme.id().to_string(), folder: None, check_updates_at_startup: true }
     }
 
     /// As mesmas preferências lembrando uma pasta do filtro (os testes montam o app já nela).
@@ -137,6 +147,24 @@ mod tests {
         assert_eq!(Prefs::load_from(&path).folder.as_deref(), Some("pasta-1"));
         std::fs::write(&path, r#"{"language":"es","theme":"dark","folder":null}"#).expect("grava");
         assert_eq!(Prefs::load_from(&path).folder, None);
+    }
+
+    #[test]
+    fn the_update_check_choice_comes_back() {
+        let path = scratch("update-check");
+        let mut prefs = Prefs::new("en", ThemeMode::Light);
+        prefs.check_updates_at_startup = false;
+        prefs.save_to(&path).expect("grava");
+        assert!(!Prefs::load_from(&path).check_updates_at_startup);
+    }
+
+    /// Um config.json de antes da opção (sem o campo) abre com a verificação ao abrir ligada.
+    #[test]
+    fn an_old_file_without_the_update_check_opens_checking() {
+        let path = scratch("old-update-check");
+        std::fs::create_dir_all(path.parent().expect("pasta")).expect("pasta");
+        std::fs::write(&path, r#"{"language":"es","theme":"dark"}"#).expect("grava");
+        assert!(Prefs::load_from(&path).check_updates_at_startup);
     }
 
     #[test]

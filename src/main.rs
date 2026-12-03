@@ -149,12 +149,13 @@ fn main() -> eframe::Result<()> {
             theme::apply(&cc.egui_ctx, prefs.mode());
             // Linux: a escolha clara/escura do desktop, que o winit não informa.
             craft_desktop_theme::follow(&cc.egui_ctx);
+            // A preferência decide se a verificação do arranque roda: lida antes de `prefs` ir para o app.
             let mut app = KeysApp::new(prefs, initial_vault);
             // O seletor nativo nasce com a janela do app como mãe (abre na frente dela).
             app.attach_dialog_parent(cc);
-            // Check de update no arranque: achou release nova, o prompt do
-            // updater abre sozinho (craft_update::dialog).
-            app.updater.check_at_start(&cc.egui_ctx);
+            // Check de update no arranque: achou release nova, o prompt do updater abre sozinho
+            // (craft_update::dialog), a nao ser que a pessoa o tenha desligado nas Configurações.
+            app.check_updates_at_start(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )
@@ -1550,6 +1551,23 @@ impl KeysApp {
     }
 
     // ── seletores nativos: um construtor só, com janela-mãe e pasta inicial ──
+
+    /// A verificação de atualização do arranque: só quando a pessoa não a desligou em Configurações
+    /// (a verificação manual continua lá). Fica no app, e não no criador do eframe, para dar para
+    /// testar: com a opção desligada, o atualizador não é acionado.
+    /// Se a verificação do arranque roda: a opção de Configurações, ligada por padrão.
+    fn wants_the_startup_update_check(prefs: &Prefs) -> bool {
+        prefs.check_updates_at_startup
+    }
+
+    /// A verificação de atualização do arranque: só quando a pessoa não a desligou em Configurações
+    /// (a manual continua lá). A decisão é uma função à parte porque chamá-la de verdade dispara uma
+    /// consulta de rede, que teste não faz.
+    fn check_updates_at_start(&mut self, ctx: &egui::Context) {
+        if Self::wants_the_startup_update_check(&self.prefs) {
+            self.updater.check_at_start(ctx);
+        }
+    }
 
     /// Dá ao app a janela-mãe dos seletores nativos: `cc.winit_window()` entrega o `Window` do winit,
     /// que já implementa o `HasWindowHandle` e o `HasDisplayHandle` que o `set_parent` do rfd pede (sem
