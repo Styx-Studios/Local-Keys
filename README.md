@@ -74,8 +74,8 @@ password, the vault cannot be recovered; that is the point.
 ## Network and privacy
 
 - The vault's content never leaves your device through the app.
-- The desktop app asks GitHub for a newer version when it starts (there is no setting to turn this
-  off yet). On Android the update check is off until you turn it on.
+- The desktop app asks GitHub for a newer version when it starts; "Check for updates at startup" in
+  Settings turns that off (the manual check stays). On Android the update check is off until you turn it on.
 - No account, analytics or crash reporting.
 
 ## Download
