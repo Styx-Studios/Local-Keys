@@ -84,12 +84,10 @@ Windows 10/11 (x64): `.msi` installer or portable `.zip`. Linux (x86_64): `.AppI
 `.deb`, `.rpm` or Arch package. Android: `.apk`. All in
 [Releases](https://github.com/Styx-Studios/Local-Keys/releases). macOS is not published.
 
-Each desktop file is signed with [minisign](https://jedisct1.github.io/minisign/), the same key as
-every Local app; the Android `.apk` is signed with the app's release key.
-
-```sh
-minisign -Vm <file> -P RWTqN+hTTCFbDCGCA1cEJRLp2FSluxIUiJfqdoAYwkwNNVH5MTYH8qSN
-```
+Each release has a `SHA256SUMS.txt` with the SHA-256 of every file. To check a download, compare
+its hash with the file's line there (`sha256sum <file>` on Linux, `Get-FileHash <file>` in
+PowerShell). The in-app updater makes the same check and refuses a file that doesn't match.
+The Android `.apk` is signed with the app's release key.
 
 ## Where it comes from
 
@@ -124,7 +122,7 @@ The Android build needs the Android SDK and NDK, Rust's `*-linux-android` target
 
 Local Keys follows the same rules as every Local app: local files and no account, Rust only
 (including the UI and the cryptography), one self-contained repository per app, governed
-dependencies and signed releases built from a tag. Most of the code is written by AI coding agents
+dependencies and releases built from a tag. Most of the code is written by AI coding agents
 (Claude Code and OpenCode) from written plans, reviewed by the maintainer and held to the same checks
 and CI. For a password manager we think you should know that, and judge it by what you can check:
 the format, the crates it uses and the tests are all here. The reasons for each decision:
