@@ -122,8 +122,7 @@ The Android build needs the Android SDK and NDK, Rust's `*-linux-android` target
 
 Local Keys follows the same rules as every Local app: local files and no account, Rust only
 (including the UI and the cryptography), one self-contained repository per app, governed
-dependencies and releases built from a tag. Most of the code is written by AI coding agents
-(Claude Code and OpenCode) from written plans, reviewed by the maintainer and held to the same checks
+dependencies and releases built from a tag. Most of the code is written by AI coding agents from written plans, reviewed by the maintainer and held to the same checks
 and CI. For a password manager we think you should know that, and judge it by what you can check:
 the format, the crates it uses and the tests are all here. The reasons for each decision:
 [How we make the Local apps](https://github.com/Styx-Studios/.github/blob/main/profile/README.md#how-we-make-the-local-apps).
