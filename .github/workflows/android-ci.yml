@@ -31,7 +31,7 @@ jobs:
           java-version: 17
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
       # Os testes primeiro: se a cripto/TOTP/model quebrou, não interessa se o APK sai.
       # Os testes JVM validam o port contra o fixture .tkeys gerado no desktop.
@@ -71,7 +71,7 @@ jobs:
           java-version: 17
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
       # Os runners Linux do GitHub têm /dev/kvm; sem a permissão o emulador
       # sobe sem aceleração e estoura o timeout de boot (flake histórico).
@@ -82,7 +82,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Smoke test (emulador Android)
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
           target: google_apis

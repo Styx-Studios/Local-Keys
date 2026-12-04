@@ -31,7 +31,7 @@ jobs:
           java-version: 17
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
       # Reconstrói a keystore e o keystore.properties a partir de 2 Secrets:
       #   KEYSTORE_B64            = base64 do localkeys-android-release.jks
@@ -76,7 +76,7 @@ jobs:
       # Só publica Release quando o gatilho é uma tag.
       - name: Publicar GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           name: Local Keys Android ${{ github.ref_name }}
           files: android/out/*.apk
