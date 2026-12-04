@@ -4,7 +4,8 @@ updates:
   # só pelo fluxo de inventário + changelog, então sem ecossistema cargo aqui.
   # Mantém os GitHub Actions dos workflows.
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # "/" cobre .github/workflows; a action composta do Android mora em .github/actions.
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: "daily"
       time: "06:00"
