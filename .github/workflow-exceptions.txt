@@ -7,6 +7,9 @@
 subst com.localapp.app => ai.storyteller.local-keys
 subst localapp => local-keys
 subst Local App => LocalKeys
+extra .github/workflows/android-ci.yml | the Android app (android/) has its own CI
+extra .github/workflows/android-release.yml | the Android app is released from its own tag (android-vX.Y.Z)
+extra .github/actions/android-native/action.yml | builds the Rust core for Android, shared by the Android workflows
 
 @@ ci.yml | small app: Check runs in 2-4 min
      runs-on: ${{ matrix.os }}
