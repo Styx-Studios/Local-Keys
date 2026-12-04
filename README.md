@@ -91,9 +91,8 @@ The Android `.apk` is signed with the app's release key.
 
 ## Where it comes from
 
-Local Keys is our own app. It started as a Tauri (Rust and web UI) app of the same name, also ours;
-this version rewrites the interface in Rust and egui and keeps the vault format byte for byte, so a
-vault made by any version opens in any other. The Android app began as a separate Kotlin project and
+Local Keys is our own app, written in Rust with an egui interface. The vault format has not changed
+since the first version, so a vault made by any version opens in any other. The Android app began as a separate Kotlin project and
 moved into [`android/`](android/), where it now uses the shared Rust core.
 
 ## How the app is built
@@ -122,8 +121,7 @@ The Android build needs the Android SDK and NDK, Rust's `*-linux-android` target
 
 Local Keys follows the same rules as every Local app: local files and no account, Rust only
 (including the UI and the cryptography), one self-contained repository per app, governed
-dependencies and releases built from a tag. Most of the code is written by AI coding agents
-(Claude Code and OpenCode) from written plans, reviewed by the maintainer and held to the same checks
+dependencies and releases built from a tag. Most of the code is written by AI coding agents from written plans, reviewed by the maintainer and held to the same checks
 and CI. For a password manager we think you should know that, and judge it by what you can check:
 the format, the crates it uses and the tests are all here. The reasons for each decision:
 [How we make the Local apps](https://github.com/Styx-Studios/.github/blob/main/profile/README.md#how-we-make-the-local-apps).

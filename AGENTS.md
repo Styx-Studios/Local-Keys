@@ -1,63 +1,98 @@
 # AGENTS.md — LocalKeys
 
-Gerenciador de senhas local (cofre = arquivo do usuário), parte da suíte Local do João.
-Rust puro + egui: o app (`src/`) e o núcleo sem UI (`crates/core`, `localkeys-core`). Sem conta, sem nuvem, sem telemetria; a única rede é a consulta de atualização às releases do GitHub (desktop: ao abrir; Android: opt-in).
+Local password manager (vault = a user file), part of João's Local suite.
+Pure Rust + egui: the app (`src/`) and the UI-less core (`crates/core`, `localkeys-core`). No account, no cloud, no telemetry; the only network access is the update check against the GitHub releases (desktop: on open; Android: opt-in).
 
-## Regras
-- **Dependências:** toda dep que entra/sai/atualiza exige `Cargo.lock` commitado +
-  linha no inventário do repo `Styx-Studios/local-deps` (regra completa em
-  `local-deps/WORKFLOW.md`).
-- **Sem fontes git:** nenhuma dependência pode apontar para `git+` (o CI valida).
-  Tudo vem do crates.io (pinado pelo lock).
-- **Commits:** português, sem Co-Authored-By.
-- **Release:** tag `vX.Y.Z` via `release.sh`; fluxo, gate local e checklist no
-  `docs/git-protocol.md` do dev-notes.
-- **Disco:** no workspace do João vale a política de `target/` do dev-notes (`MEMORY.md` §4 — limpa o que
-  está frio ou feito, mantém durante iteração ativa); fora dele, `cargo clean` ao terminar. Builds pesados são do CI.
+## How work reaches `main` (common to every Local app)
 
-## Estrutura
-- `crates/core` — `localkeys-core`, o núcleo sem UI: formato `.tkeys` (`crypto.rs`), cofre em JSON bruto com
-  escrita conservadora (`vault.rs`), importadores, exportação, TOTP e gerador. O Keys Android o usa por UniFFI
-  (`crates/ffi`); nada de UI ou i18n entra aqui.
-- `crates/ffi` — `localkeys-ffi`, a ponte UniFFI do núcleo para o Kotlin (hoje: o formato `.tkeys`, a cripto, a sessão
-  de gravação, a conversão do tipo de um item, o lote de lixeira/pasta, o cofre novo a partir de uma seleção e a
-  junção de outro cofre). **Workspace próprio** (fora do `Cargo.lock` e do `cargo-deny` do desktop: o UniFFI é MPL-2.0 e só entra
-  no `.so` do Android). O Gradle o compila sozinho (`cargoBuildHost`, `generateUniffi`, `cargoNdk` em
-  `android/app/build.gradle.kts`); precisa de Rust com os targets `*-linux-android`, `cargo install cargo-ndk` e o NDK.
-  Os bindings Kotlin e os `.so` ficam fora do git. `cargo test` na pasta testa a ponte.
-- `android/` — o Keys Android (Kotlin + Compose; histórico do antigo `LocalKeysAndroid` trazido por `git subtree`).
-  É do Claude (`AGENTS.md` do dev-notes). CI em `.github/workflows/android-ci.yml`; release pela tag
-  **`android-vX.Y.Z`** (`android-release.yml`, APK assinado com os secrets `KEYSTORE_B64` e `KEYSTORE_PROPERTIES_B64`,
-  publicado com `make_latest: false` para o atualizador do desktop não confundir com a release dele). Build local:
-  `android/local.properties` com `sdk.dir=C:/Android` (fora do git).
-- `src/` — o app (`src/pickers.rs`: seletor nativo async via rfd + pollster,
-  portal XDG no Linux; também `src/i18n.rs`, `src/prefs.rs`, `src/theme.rs`, `src/shell.rs` e
+This repository is one of the Local apps. The suite-wide rules live in the maintainer's private
+`dev-notes` repository (`AGENTS.md`, `MEMORY.md`, `docs/git-protocol.md`, `docs/planos/padrao-craft.md`).
+**If you are an agent and that repository is not on this machine, stop and ask the maintainer before
+changing anything:** the rules below are the summary, not the whole.
+
+- **Never in the main checkout.** Work in a worktree `<root>/worktree-claude/<repo>-<topic>` on a
+  branch `claude/<topic>`, created from an up-to-date `origin/main`; push the branch. The main
+  checkout stays clean on `main`. Nothing is committed directly to `main`.
+- **Commits:** in Portuguese, one intent per commit, no `Co-Authored-By`. Everything published in the
+  repository (README, ROADMAP, docs, code comments, this file) is in English.
+- **Local gate before every push:** `cargo xtask ci` (format, clippy with `-D warnings`, build, unit
+  and kittest tests, the app's own checks, `cargo deny`, the `local-libs` mirror check). Never
+  `cargo fmt --all`: it reformats the vendored code in `libs/`. Changed `packaging/`? The gate still
+  runs: tests read the `.wxs`, `.desktop` and metainfo files.
+- **Release only through `release.sh`** (`Styx-Studios-Crates/scripts/release.sh <app> <branch> <X.Y.Z>`
+  in `dev-notes`): it merges the green branch, bumps the version, waits for CI on `main` and pushes
+  the tag; GitHub Actions builds and publishes. Never create a tag or a release by hand. Changes that
+  do not alter the binary (docs, this file, README, workflows, `deny.toml`) need no release: open a
+  pull request from the `claude/<topic>` branch, wait for green CI and merge it; no version bump, no tag.
+- **Delivery standard** for code and UI:
+  - a clean-context review of each unit before the next one;
+  - a test that fails without the change for every bug, and a test for every new function;
+    `cargo test` never reads or writes the user's real settings, files or AI connections;
+  - UI: a visual pass in light and dark, at the window's minimum width and at about 1100 px, using
+    mouse **and** keyboard;
+  - accessibility: every new or touched control has a name, the right role and works from the
+    keyboard (visible focus, Tab order, Enter/Space, Esc), with an automatic kittest check on the
+    AccessKit tree;
+  - docs that the change made false (README, ROADMAP, this file) fixed in the same change.
+- **Dependencies:** every added, removed or updated dependency needs the committed `Cargo.lock` and a
+  line in the `Styx-Studios/local-deps` inventory. No git dependencies.
+- **Shared code** (`craft-update`, `craft-mcp`, `craft-ai-ui`, `craft-icons`, `craft-palette` under
+  `libs/craft-libs/crates/`, the fonts under `assets/craft-fonts/`, and `libs/local-ai/` where the app
+  has it): these are mirrors of `Styx-Studios/local-libs` and `Styx-Studios/local-ai`. Change them at
+  the source and sync; `scripts/check-mirror.sh` fails otherwise.
+- **Secrets:** never read, copy or print keys, keystores, passphrases or `.env` files.
+
+## Rules
+- **No git sources:** no dependency may point to `git+` (CI checks it).
+  Everything comes from crates.io (pinned by the lock).
+- **Disk:** on the maintainer's workstation the `target/` policy of `dev-notes` (`MEMORY.md` §4) applies; elsewhere, `cargo clean` when done.
+
+## Structure
+- `crates/core` — `localkeys-core`, the UI-less core: the `.tkeys` format (`crypto.rs`), vault as raw JSON with
+  conservative writes (`vault.rs`), importers, export, TOTP and generator. Keys for Android uses it through UniFFI
+  (`crates/ffi`); no UI or i18n goes in here.
+- `crates/ffi` — `localkeys-ffi`, the UniFFI bridge from the core to Kotlin (today: the `.tkeys` format, the crypto, the save
+  session, converting an item's type, the trash/folder batch, the new vault from a selection and
+  merging another vault). **Its own workspace** (outside the desktop's `Cargo.lock` and `cargo-deny`: UniFFI is MPL-2.0 and only goes
+  into the Android `.so`). Gradle builds it on its own (`cargoBuildHost`, `generateUniffi`, `cargoNdk` in
+  `android/app/build.gradle.kts`); it needs Rust with the `*-linux-android` targets, `cargo install cargo-ndk` and the NDK.
+  The Kotlin bindings and the `.so` files stay out of git. `cargo test` in that folder tests the bridge.
+- `android/` — Keys for Android (Kotlin + Compose; history of the former `LocalKeysAndroid` brought in with `git subtree`).
+  It belongs to Claude (`AGENTS.md` in dev-notes). CI in `.github/workflows/android-ci.yml`; release by the tag
+  **`android-vX.Y.Z`** (`android-release.yml`, APK signed with the secrets `KEYSTORE_B64` and `KEYSTORE_PROPERTIES_B64`,
+  published with `make_latest: false` so the desktop updater does not mistake it for its own release). This tag is the
+  one exception to "never create a tag by hand": `release.sh` covers only the desktop `vX.Y.Z`, so the Android release
+  is the `versionName`/`versionCode` bump in `android/app/build.gradle.kts` merged to `main` like any change, then the
+  `android-vX.Y.Z` tag (X.Y.Z = `versionName`) pushed by hand on that `main` commit after its CI is green. Local build:
+  `android/local.properties` with `sdk.dir=C:/Android` (outside git).
+- `src/` — the app (`src/pickers.rs`: async native picker via rfd + pollster,
+  XDG portal on Linux; also `src/i18n.rs`, `src/prefs.rs`, `src/theme.rs`, `src/shell.rs` and
   `i18n/locales/<code>/*.tsv`)
-- `docs/sync-merge.md` — as regras de juntar duas cópias do cofre ("Sincronizar com outra cópia") e de juntar outro
-  cofre diferente no aberto ("Juntar outro cofre"), as mesmas no Android e no desktop; os casos comuns (JSON puro)
-  ficam em `testdata/sync-merge/` e os dois lados os rodam.
-- Casca da suíte = `src/shell.rs` + craft-icons + craft-palette + craft-desktop-theme
-  (espelhos do local-libs)
-- `icons/` — ícones do app (master PNG 1024)
-- `assets/app-icon/hicolor/` — árvore de ícones commitada (gerada por `packaging/icons.sh`)
-- `packaging/windows/package.ps1` + `local-keys.wxs` — MSI per-machine (WiX v5, Program
-  Files\Local Keys) e portable zip
-- `packaging/linux/` — `package.sh` (AppImage + tar FHS + install.sh + deb/rpm),
+- `docs/sync-merge.md` — the rules for merging two copies of the vault ("Sync with another copy") and for merging a
+  different vault into the open one ("Merge another vault"), the same on Android and desktop; the shared cases (plain JSON)
+  live in `testdata/sync-merge/` and both sides run them.
+- Suite shell = `src/shell.rs` + craft-icons + craft-palette + craft-desktop-theme
+  (mirrors of local-libs)
+- `icons/` — app icons (1024 PNG master)
+- `assets/app-icon/hicolor/` — committed icon tree (generated by `packaging/icons.sh`)
+- `packaging/windows/package.ps1` + `local-keys.wxs` — per-machine MSI (WiX v5, Program
+  Files\Local Keys) and portable zip
+- `packaging/linux/` — `package.sh` (AppImage + FHS tar + install.sh + deb/rpm),
   `local-keys.desktop`, `local-keys.metainfo.xml.in`, `nfpm.yaml`, `postinst.sh`
-- `packaging/arch/PKGBUILD` — pacote Arch a partir do tarball FHS da release
+- `packaging/arch/PKGBUILD` — Arch package built from the release's FHS tarball
 
 ## Build
 ```
 cargo build --locked                       # debug
-cargo test --locked                        # testes
-cargo xtask ci                             # o gate local: o mesmo que o CI (fmt, clippy, build, testes, cargo-deny,
-                                           # espelhos do local-libs)
-cargo xtask version set X.Y.Z              # bump (Cargo.toml + lock)
-cargo xtask check                          # confere as versões sincronizadas
+cargo test --locked                        # tests
+cargo xtask ci                             # the local gate: the same as CI (fmt, clippy, build, tests, cargo-deny,
+                                           # local-libs mirrors)
+cargo xtask version set X.Y.Z              # bump (Cargo.toml + lock); release.sh runs it
+cargo xtask check                          # checks that the versions are in sync
 ```
 
 
-## Upstream e a pasta `<root>/storytold`
+## Upstream and the `<root>/storytold` folder
 
-Menções a `storytold/*` em código, docs e atribuições (NOTICE/ATTRIBUTION) são referência histórica e
-obrigação de licença — nada é lido dessa pasta em build, teste ou release.
+Mentions of `storytold/*` in code, docs and attributions (NOTICE/ATTRIBUTION) are historical reference and
+a license obligation — nothing is read from that folder in build, test or release.
