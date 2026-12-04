@@ -92,21 +92,6 @@ ignore = [
     # chrono unmaintained (sem vulnerabilidade): chega pelo código do app, não pelo craft-update (que usa jiff).
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; sem vulnerabilidade, vem do código do app, não do craft-update (jiff)" },
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error unmaintained; proc macro em tempo de compilação" },
-    # quick-xml (dev/graph do keepass + svg do image): DoS ao parsear XML hostil.
-    # O único XML que deciframos em runtime é o KDBX importado pelo PRÓPRIO usuário.
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml DoS quadrático; XML de entrada é do próprio usuário" },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml alocação de namespace; XML de entrada é do próprio usuário" },
     # ttf-parser unmaintained (sem vulnerabilidade): fontes são as embutidas do egui.
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; só fontes embutidas do egui" },
-    # zip 2.6.1 (sem release fixada): as três abaixo são do ZipArchive::extract() com
-    # alvo hostil. O autoupdate usa by_index + escrita manual e baixa zip SÓ do
-    # nosso release no GitHub via HTTPS (ureq + webpki-roots). Revisitar quando sair zip fixado.
-    { id = "RUSTSEC-2026-0367", reason = "SUID em extract(); não usamos extract() — by_index + escrita manual" },
-    { id = "RUSTSEC-2026-0368", reason = "symlink em extract(); não usamos extract() — by_index + escrita manual" },
-    { id = "RUSTSEC-2026-0369", reason = "symlink/permissões em extract(); não usamos extract() — by_index + escrita manual" },
-    # Decompressores (zstd/legacy) do zip: o zip processado é o do nosso release
-    # oficial (canal HTTPS autenticado), não entrada hostil. Revisitar com zip fixado.
-    { id = "RUSTSEC-2026-0391", reason = "leak entre streams de zip; entrada é o release oficial no GitHub" },
-    { id = "RUSTSEC-2026-0398", reason = "Vec além da capacidade em decompress; entrada é o release oficial no GitHub" },
-    { id = "RUSTSEC-2026-0403", reason = "memória não inicializada em frame legacy; entrada é o release oficial no GitHub" },
 ]
