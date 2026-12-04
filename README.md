@@ -91,9 +91,8 @@ The Android `.apk` is signed with the app's release key.
 
 ## Where it comes from
 
-Local Keys is our own app. It started as a Tauri (Rust and web UI) app of the same name, also ours;
-this version rewrites the interface in Rust and egui and keeps the vault format byte for byte, so a
-vault made by any version opens in any other. The Android app began as a separate Kotlin project and
+Local Keys is our own app, written in Rust with an egui interface. The vault format has not changed
+since the first version, so a vault made by any version opens in any other. The Android app began as a separate Kotlin project and
 moved into [`android/`](android/), where it now uses the shared Rust core.
 
 ## How the app is built
