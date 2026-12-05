@@ -7,11 +7,12 @@
 //! (`atio6axx.dll`) both did. Choosing an adapter afterwards is too late; only leaving the backend
 //! out of the instance avoids it.
 //!
-//! On Windows the window therefore uses DirectX 12 alone, which every supported Windows has (with
-//! WARP, the software adapter, when there is no GPU), and the FXC shader compiler that is part of
-//! Windows: wgpu's `Auto` loads whichever `dxcompiler.dll` the DLL search path finds, another
-//! program's included. `WGPU_BACKEND` and `WGPU_DX12_COMPILER` still choose explicitly. Other
-//! platforms keep eframe's default.
+//! On Windows the window therefore uses DirectX 12 alone, and the FXC shader compiler that is part
+//! of Windows: wgpu's `Auto` loads whichever `dxcompiler.dll` the DLL search path finds, another
+//! program's included. Every supported Windows has DirectX 12, but a GPU too old for a DirectX 12
+//! driver gets WARP, the software adapter: the window opens and is drawn on the CPU, where OpenGL
+//! would have used the GPU. `WGPU_BACKEND` (`gl`, `vulkan`) and `WGPU_DX12_COMPILER` still choose
+//! explicitly. Other platforms keep eframe's default.
 //!
 //! Use: `craft_platform::graphics::configure(&mut options)` on the `eframe::NativeOptions`, once,
 //! before `eframe::run_native`.
@@ -65,6 +66,10 @@ mod tests {
     #[test]
     fn eframe_default_would_load_vulkan_and_gl() {
         // The reason this module exists: if eframe's default stops including them, revisit it.
+        // eframe's default reads `WGPU_BACKEND`: with it set, this says nothing about the default.
+        if Backends::from_env().is_some() {
+            return;
+        }
         let (backends, _) = instance(NativeOptions::default()).unwrap_or((Backends::empty(), Dx12Compiler::Fxc));
         assert!(backends.contains(Backends::VULKAN), "eframe's default no longer includes Vulkan: {backends:?}");
         assert!(backends.contains(Backends::GL), "eframe's default no longer includes GL: {backends:?}");
