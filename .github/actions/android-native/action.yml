@@ -6,8 +6,9 @@ description: >
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
       with:
+        toolchain: stable
         targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
 
     # O cargo-ndk monta o linker e as variáveis do NDK para cada ABI.
