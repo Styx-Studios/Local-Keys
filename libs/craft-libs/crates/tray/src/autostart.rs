@@ -27,15 +27,36 @@ pub struct Entry {
 
 /// The program to start: the AppImage when this runs from one (its mount path changes each run),
 /// else this executable.
+///
+/// On Linux a program replaced on disk while it runs (an update) reports its own path as
+/// `<path> (deleted)`: that is refused, since an entry written with it would start nothing.
 pub fn program() -> io::Result<PathBuf> {
-    program_from(std::env::var_os("APPIMAGE"), std::env::current_exe)
+    program_from(std::env::var_os("APPIMAGE"), std::env::current_exe, cfg!(target_os = "linux"))
 }
 
-fn program_from(appimage: Option<std::ffi::OsString>, current_exe: impl FnOnce() -> io::Result<PathBuf>) -> io::Result<PathBuf> {
-    match appimage.filter(|v| !v.is_empty()) {
-        Some(appimage) => Ok(PathBuf::from(appimage)),
-        None => current_exe(),
+fn program_from(appimage: Option<std::ffi::OsString>, current_exe: impl FnOnce() -> io::Result<PathBuf>, linux: bool) -> io::Result<PathBuf> {
+    if let Some(appimage) = appimage.filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(appimage));
     }
+    let exe = current_exe()?;
+    if linux && replaced_on_disk(&exe) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("this program was replaced on disk while running ({}); restart the app and try again", exe.display()),
+        ));
+    }
+    Ok(exe)
+}
+
+/// The mark the Linux kernel appends to `/proc/self/exe` when the file was unlinked.
+fn replaced_on_disk(exe: &Path) -> bool {
+    exe.as_os_str().to_string_lossy().ends_with(" (deleted)")
+}
+
+/// The same error with what was being done in front of it: a bare "Access is denied." tells the user
+/// nothing.
+fn context(what: impl std::fmt::Display, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
 /// The Windows command line: the program in quotes (its path may have spaces), then the arguments.
@@ -77,7 +98,7 @@ pub mod xdg {
     use std::io;
     use std::path::{Path, PathBuf};
 
-    use super::Entry;
+    use super::{Entry, context};
 
     /// The user's autostart folder: `$XDG_CONFIG_HOME/autostart`, else `$HOME/.config/autostart`.
     /// The spec ignores a relative `XDG_CONFIG_HOME`.
@@ -132,6 +153,26 @@ pub mod xdg {
         )
     }
 
+    /// Writes `file` whole or not at all: the text goes to a temporary file next to it, which is then
+    /// renamed over it. A crash or a full disk mid-write leaves the old entry (or none), never half of
+    /// one for the session manager to read at the next sign-in.
+    fn write_atomic(file: &Path, contents: &[u8]) -> io::Result<()> {
+        use std::io::Write as _;
+        let mut name = std::ffi::OsString::from(".");
+        name.push(file.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the entry has no file name"))?);
+        name.push(format!(".{}.tmp", std::process::id()));
+        let tmp = file.with_file_name(name);
+        let written = std::fs::File::create(&tmp).and_then(|mut f| {
+            f.write_all(contents)?;
+            f.sync_all()
+        });
+        let done = written.and_then(|()| std::fs::rename(&tmp, file));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        done
+    }
+
     /// Is the entry in `dir`?
     pub fn enabled_in(dir: &Path, entry: &Entry) -> bool {
         dir.join(entry.desktop_file).is_file()
@@ -142,11 +183,12 @@ pub mod xdg {
     pub fn set_in(dir: &Path, entry: &Entry, on: bool, program: &Path) -> io::Result<()> {
         let file = dir.join(entry.desktop_file);
         if on {
-            std::fs::create_dir_all(dir)?;
-            std::fs::write(&file, desktop_entry(entry, program))
+            std::fs::create_dir_all(dir).map_err(|e| context(format_args!("create the autostart folder {}", dir.display()), e))?;
+            write_atomic(&file, desktop_entry(entry, program).as_bytes())
+                .map_err(|e| context(format_args!("write the autostart entry {}", file.display()), e))
         } else {
             match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(context(format_args!("remove the autostart entry {}", file.display()), e)),
                 _ => Ok(()),
             }
         }
@@ -161,7 +203,7 @@ mod imp {
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
 
-    use super::{Entry, command_line};
+    use super::{Entry, command_line, context};
 
     /// The Run key of the current user.
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -174,12 +216,15 @@ mod imp {
     }
 
     pub fn set(entry: &Entry, on: bool, program: &Path) -> io::Result<()> {
-        let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE)?;
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE)
+            .map_err(|e| context(format_args!(r"open HKCU\{RUN_KEY}"), e))?;
         if on {
             key.set_value(entry.run_value, &command_line(program, entry.args))
+                .map_err(|e| context(format_args!("write the Run value \"{}\"", entry.run_value), e))
         } else {
             match key.delete_value(entry.run_value) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(context(format_args!("remove the Run value \"{}\"", entry.run_value), e)),
                 _ => Ok(()),
             }
         }
@@ -249,10 +294,23 @@ mod tests {
     #[test]
     fn an_appimage_starts_the_appimage_not_its_mount() {
         let exe = || Ok(PathBuf::from("/tmp/.mount_x/usr/bin/app"));
-        assert_eq!(program_from(Some("/home/u/App.AppImage".into()), exe).unwrap(), PathBuf::from("/home/u/App.AppImage"));
-        assert_eq!(program_from(Some("".into()), exe).unwrap(), PathBuf::from("/tmp/.mount_x/usr/bin/app"));
-        assert_eq!(program_from(None, exe).unwrap(), PathBuf::from("/tmp/.mount_x/usr/bin/app"));
-        assert!(program_from(None, || Err(io::Error::other("gone"))).is_err());
+        assert_eq!(program_from(Some("/home/u/App.AppImage".into()), exe, true).unwrap(), PathBuf::from("/home/u/App.AppImage"));
+        assert_eq!(program_from(Some("".into()), exe, true).unwrap(), PathBuf::from("/tmp/.mount_x/usr/bin/app"));
+        assert_eq!(program_from(None, exe, true).unwrap(), PathBuf::from("/tmp/.mount_x/usr/bin/app"));
+        assert!(program_from(None, || Err(io::Error::other("gone")), true).is_err());
+    }
+
+    #[test]
+    fn a_program_replaced_while_running_is_refused_on_linux() {
+        let gone = || Ok(PathBuf::from("/usr/bin/local-utils (deleted)"));
+        let err = program_from(None, gone, true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("replaced on disk") && err.to_string().contains("/usr/bin/local-utils (deleted)"), "{err}");
+        // The AppImage's own path is not the mount's: it survives the replaced mount.
+        assert_eq!(program_from(Some("/home/u/App.AppImage".into()), gone, true).unwrap(), PathBuf::from("/home/u/App.AppImage"));
+        // Elsewhere the words are just a file name.
+        assert_eq!(program_from(None, gone, false).unwrap(), PathBuf::from("/usr/bin/local-utils (deleted)"));
+        assert!(!replaced_on_disk(Path::new("/opt/deleted/app")));
     }
 
     #[test]
@@ -316,5 +374,36 @@ mod tests {
         xdg::set_in(&dir, &PLAIN, false, Path::new("/opt/lu")).unwrap();
         assert!(!xdg::enabled_in(&dir, &PLAIN));
         xdg::set_in(&dir, &PLAIN, false, Path::new("/opt/lu")).unwrap();
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_entry_is_written_through_a_temporary_file_that_does_not_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("autostart");
+        xdg::set_in(&dir, &PLAIN, true, Path::new("/opt/lu")).unwrap();
+        xdg::set_in(&dir, &PLAIN, true, Path::new("/opt/new")).unwrap();
+        assert_eq!(names(&dir), [PLAIN.desktop_file], "the entry alone, no temporary file left");
+    }
+
+    #[test]
+    fn a_write_that_fails_keeps_the_entry_that_was_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("autostart");
+        xdg::set_in(&dir, &PLAIN, true, Path::new("/opt/lu")).unwrap();
+        let before = std::fs::read_to_string(dir.join(PLAIN.desktop_file)).unwrap();
+        // The rename cannot replace a directory: the new text never lands, and the old one is whole.
+        let blocked = Entry { desktop_file: "blocked.desktop", ..PLAIN };
+        std::fs::create_dir(dir.join("blocked.desktop")).unwrap();
+        std::fs::write(dir.join("blocked.desktop").join("keep"), "x").unwrap();
+        let err = xdg::set_in(&dir, &blocked, true, Path::new("/opt/lu")).unwrap_err();
+        assert!(err.to_string().starts_with("write the autostart entry ") && err.to_string().contains("blocked.desktop"), "{err}");
+        assert_eq!(names(&dir), ["blocked.desktop", PLAIN.desktop_file], "the failed write cleans its temporary file");
+        assert_eq!(std::fs::read_to_string(dir.join(PLAIN.desktop_file)).unwrap(), before);
     }
 }

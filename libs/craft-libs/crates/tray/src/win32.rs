@@ -86,6 +86,12 @@ pub fn spawn<C>(spec: Spec<C>, to: Sender<C>) -> Option<Host>
 where
     C: Clone + Send + Sync + 'static,
 {
+    // tray-icon's handlers are set once for the process: a second tray could not have its own.
+    static CLAIMED: crate::tray::Once = crate::tray::Once::new();
+    if !CLAIMED.claim() {
+        log::warn!("tray: this process already put an icon in the tray; a second one is not supported");
+        return None;
+    }
     let Spec { id, tooltip, art, click, menu: items } = spec;
     let labels: Vec<String> = items.iter().map(|item| item.label.clone()).collect();
 

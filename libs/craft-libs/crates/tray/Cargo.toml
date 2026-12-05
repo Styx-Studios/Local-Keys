@@ -19,19 +19,25 @@ unsafe_code = "deny"
 dbg_macro = "warn"
 todo = "warn"
 
+[features]
+default = ["tray"]
+# The tray icon. Without it the crate is `autostart` alone and pulls no tray backend: an app that
+# only starts with the system on some platform turns the default features off there.
+tray = ["dep:log", "dep:png", "dep:tray-icon", "dep:windows", "dep:ksni", "dep:craft-platform"]
+
 [dependencies]
-log = "0.4"
+log = { version = "0.4", optional = true }
 # Decodes the glyphs (PNG only); the version `image` already brings into every app.
-png = "0.18"
+png = { version = "0.18", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # The notification-area icon and its menu. Windows only: its Linux side is GTK 3 + libappindicator,
 # which the suite keeps out (the Linux backend below is pure Rust).
-tray-icon = "0.24"
+tray-icon = { version = "0.24", optional = true }
 # The taskbar's theme, and the Run key of the start-with-the-system switch.
 winreg = "0.55"
 # The icon's thread: message loop, timer, the taskbar's scale. The version wgpu already pulls.
-windows = { version = "0.62", features = [
+windows = { version = "0.62", optional = true, features = [
     "Win32_Foundation",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
@@ -41,9 +47,13 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # StatusNotifierItem + DBusMenu over zbus, pure Rust: no GTK, no glib, no libappindicator at build or
 # at run time. `async-io` is the executor zbus already uses in the apps (rfd's portal); no tokio.
-ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "0.3.8", optional = true, default-features = false, features = ["async-io", "blocking"] }
 # The desktop's light/dark preference (XDG Settings portal), to pick the glyph that contrasts.
-craft-platform = { path = "../platform", features = ["appearance"] }
+craft-platform = { path = "../platform", optional = true, features = ["appearance"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[[test]]
+name = "art"
+required-features = ["tray"]
