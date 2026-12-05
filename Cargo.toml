@@ -98,21 +98,15 @@ qrcodegen = "1.8.0"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 # Flag ExcludeClipboardContentFromMonitorProcessing ao copiar senha
 clipboard-win = "5.4"
-# Bandeja só no Windows (mesma política do lab-clip: no Linux o tray-icon
-# puxaria muda→gtk3 e engordaria o AppImage).
-tray-icon = "0.24"
-# Controle da janela fora do ciclo de pintura — janela oculta não recebe
-# WM_PAINT no Windows, o eframe congela; a thread da bandeja acorda a
-# janela com ShowWindow direto (ver winctl.rs).
-# Registry + HiDpi + Threading: tema e escala da barra de tarefas para o ícone da bandeja, na
-# thread dela (`tray_art.rs`).
+# The tray icon (source: local-libs, mirrored here by sync.ps1). Windows only: closing to the tray
+# needs a window that can be hidden and shown again, which Wayland does not allow.
+craft-tray = { path = "libs/craft-libs/crates/tray" }
+# Window control outside the paint cycle: a hidden window gets no WM_PAINT on Windows and eframe
+# freezes; the tray's thread wakes the window with ShowWindow directly (see winctl.rs).
 windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
-    "Win32_UI_HiDpi",
     "Win32_Foundation",
-    "Win32_System_Registry",
-    "Win32_System_Threading",
 ] }
 
 [profile.release]

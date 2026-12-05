@@ -1,0 +1,49 @@
+[package]
+name = "craft-tray"
+description = "The suite's tray icon and start-with-the-system switch: one API over the Windows notification area and the Linux StatusNotifierItem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+# Vendored into each app, never published: the path dependency on craft-platform has no version
+# (cargo-deny `wildcards` rejects it on a publishable crate).
+publish = false
+
+# Not the workspace's lints: those forbid `unsafe`, and the Windows backend pumps a Win32 message
+# loop. `unsafe` is denied everywhere and allowed in `src/win32.rs` alone, one SAFETY note a block.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[dependencies]
+log = "0.4"
+# Decodes the glyphs (PNG only); the version `image` already brings into every app.
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+# The notification-area icon and its menu. Windows only: its Linux side is GTK 3 + libappindicator,
+# which the suite keeps out (the Linux backend below is pure Rust).
+tray-icon = "0.24"
+# The taskbar's theme, and the Run key of the start-with-the-system switch.
+winreg = "0.55"
+# The icon's thread: message loop, timer, the taskbar's scale. The version wgpu already pulls.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# StatusNotifierItem + DBusMenu over zbus, pure Rust: no GTK, no glib, no libappindicator at build or
+# at run time. `async-io` is the executor zbus already uses in the apps (rfd's portal); no tokio.
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+# The desktop's light/dark preference (XDG Settings portal), to pick the glyph that contrasts.
+craft-platform = { path = "../platform", features = ["appearance"] }
+
+[dev-dependencies]
+tempfile = "3"

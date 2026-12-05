@@ -3,7 +3,7 @@
 //! Por que existe (mesma razão do lab-clip): no Windows, janela oculta não
 //! recebe `WM_PAINT`, o winit não entrega `RedrawRequested` e o eframe para
 //! de rodar o `update()`. Num app de bandeja, mostrar/esconder têm de falar
-//! com o SO direto — os handlers do tray-icon chamam `show()`/`hide()` daqui.
+//! com o SO direto — a thread da bandeja chama `show()`/`hide()` daqui.
 //!
 //! Encerrar de verdade continua sendo o caminho limpo (`ViewportCommand::Close`
 //! no update com a janela visível): o winit 0.30 ignora WM_QUIT externo.

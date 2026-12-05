@@ -28,11 +28,6 @@ mod selection_ui;
 mod shell;
 mod size_limit;
 mod theme;
-#[cfg(any(windows, test))]
-mod tray;
-// Só o Windows tem bandeja; nos testes, a lógica pura roda em qualquer SO.
-#[cfg(any(windows, test))]
-mod tray_art;
 
 #[cfg(windows)]
 mod winctl;
@@ -54,13 +49,6 @@ use i18n::{tr, tr_fmt, tr_n, trc};
 use jobs::{AttachmentRead, Created, Job, JobError, JobResult, Renewed, Unlocked};
 use prefs::{Prefs, config_dir};
 use zeroize::Zeroizing;
-
-#[cfg(windows)]
-use tray::TrayCmd;
-#[cfg(windows)]
-use tray_icon::TrayIconBuilder;
-#[cfg(windows)]
-use tray_icon::menu::{Menu, MenuItem};
 
 const APP_ID: &str = "local-keys";
 #[cfg(windows)]
@@ -1039,61 +1027,52 @@ fn invalidate_quick_key(path: &str) {
 #[cfg_attr(test, allow(dead_code))]
 fn invalidate_quick_key(_path: &str) {}
 
-// ── bandeja (Windows) ──────────────────────────────────────────────────────
+// ── tray (Windows) ─────────────────────────────────────────────────────────
 
-/// Sobe a bandeja + a thread que atende os comandos dela. Devolve a bandeja
-/// (que o app segura viva; o ícone mora na thread dele, ver `tray_art`) e a flag de quit lida no `update`.
-///
-/// A thread é obrigatória: com a janela oculta o eframe congela (sem WM_PAINT
-/// não há frame), então os handlers do tray-icon não podem depender do
-/// `update` — mostram/escondem via `winctl` (SO direto). Encerrar é sempre
-/// "mostrar + flag de quit": o update, com a janela visível, faz o
-/// `ViewportCommand::Close` — caminho limpo do winit 0.30.
+/// What the tray asks for (`craft-tray` only carries it).
 #[cfg(windows)]
-fn spawn_tray() -> (Option<tray_art::Host>, Arc<AtomicBool>) {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TrayCmd {
+    /// A left click on the icon, or "Show/Hide".
+    ShowHide,
+    Quit,
+}
+
+/// The tray glyph (from the studio's `tray-icons`): dark on a light taskbar, white on a dark one.
+#[cfg(windows)]
+const TRAY_ART: craft_tray::Art = craft_tray::art!("../icons/tray");
+
+/// Puts the icon in the tray and starts the thread that serves its commands. Returns the tray (the
+/// app keeps it alive; `craft-tray` runs the icon on a thread of its own) and the quit flag read in
+/// `update`.
+///
+/// The thread is needed: with the window hidden eframe freezes (no WM_PAINT, no frame), so the
+/// tray's commands cannot depend on `update`: they show and hide through `winctl` (the system,
+/// directly). Quitting is always "show + quit flag": `update`, with the window visible, sends
+/// `ViewportCommand::Close`, the clean path in winit 0.30.
+#[cfg(windows)]
+fn spawn_tray() -> (Option<craft_tray::Tray>, Arc<AtomicBool>) {
     let (tx, rx) = std::sync::mpsc::channel::<TrayCmd>();
     let quit = Arc::new(AtomicBool::new(false));
 
-    {
-        // Os handlers são globais do tray-icon: valem para o ícone da outra thread.
-        use tray_icon::menu::MenuEvent;
-        use tray_icon::{MouseButtonState, TrayIconEvent};
-        let click_tx = tx.clone();
-        TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
-            if let TrayIconEvent::Click { button, button_state, .. } = ev {
-                let released = button_state == MouseButtonState::Up;
-                if let Some(cmd) = tray::click_cmd(button.into(), released) {
-                    let _ = click_tx.send(cmd);
-                }
-            }
-        }));
-        let menu_tx = tx.clone();
-        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-            if let Some(cmd) = tray::menu_cmd(ev.id.0.as_str()) {
-                let _ = menu_tx.send(cmd);
-            }
-        }));
-    }
-
-    // Menu e ícone não são `Send`: o builder nasce na thread da bandeja, que põe o ícone do
-    // tamanho e do tema da barra. Sem bandeja o app segue abrindo normal (o X fecha de verdade).
-    let (show_label, quit_label) = (tr("Show/Hide").to_string(), tr("Exit").to_string());
-    let tray = tray_art::spawn("keys-tray-icon", move || {
-        let show = MenuItem::with_id("show", show_label, true, None);
-        let quit_item = MenuItem::with_id("quit", quit_label, true, None);
-        let menu = Menu::new();
-        let _ = menu.append(&show);
-        let _ = menu.append(&quit_item);
-        tray::configure(TrayIconBuilder::new()).with_menu(Box::new(menu)).with_tooltip("Local Keys")
-    });
+    // Without a tray the app opens as usual (the X then closes it for real).
+    let tray = craft_tray::spawn(
+        craft_tray::Spec {
+            id: "local-keys",
+            tooltip: "Local Keys".to_string(),
+            art: TRAY_ART,
+            click: Some(TrayCmd::ShowHide),
+            menu: vec![craft_tray::Item::new(tr("Show/Hide"), TrayCmd::ShowHide), craft_tray::Item::new(tr("Exit"), TrayCmd::Quit)],
+        },
+        tx,
+    );
 
     let quit_flag = quit.clone();
     std::thread::Builder::new()
         .name("keys-tray".into())
         .spawn(move || {
-            // Flag "mostra-te" da segunda instância (single-instance): a
-            // thread da bandeja é quem a consome — o update não roda com a
-            // janela oculta, então não pode depender dele.
+            // The "show yourself" flag of a second instance (single-instance): this thread consumes
+            // it, since `update` does not run with the window hidden.
             let show_flag = config_dir(APP_ID).join("show.flag");
             loop {
                 match rx.recv_timeout(std::time::Duration::from_millis(200)) {
@@ -1107,8 +1086,7 @@ fn spawn_tray() -> (Option<tray_art::Host>, Arc<AtomicBool>) {
                         }
                         TrayCmd::Quit => {
                             quit_flag.store(true, Ordering::Relaxed);
-                            // Janela VISÍVEL primeiro — o update precisa rodar pra
-                            // encerrar pelo caminho limpo (Close).
+                            // The window VISIBLE first: `update` has to run to close the clean way.
                             winctl::show();
                         }
                     },
@@ -1346,7 +1324,7 @@ struct KeysApp {
     app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
     #[cfg(windows)]
-    _tray: Option<tray_art::Host>,
+    _tray: Option<craft_tray::Tray>,
     /// "Sair" da bandeja: o update responde com `ViewportCommand::Close`
     /// (o único caminho que encerra de verdade).
     quit: Arc<AtomicBool>,
@@ -5977,6 +5955,12 @@ impl KeysApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_tray_glyph_has_every_size_and_contrasts_with_the_taskbar() {
+        assert_eq!(TRAY_ART.check(), Ok(()));
+    }
 
     /// O `.tkeys` do argv vira o cofre da tela de desbloqueio; flags e outros arquivos não.
     #[test]

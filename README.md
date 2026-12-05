@@ -53,8 +53,8 @@ What is planned or missing is in the [roadmap](ROADMAP.md).
   parameters, salt, nonce) is authenticated as associated data, so tampering with any of it makes the
   vault refuse to open. A wrong password and a modified file give the same error on purpose.
 - **No homemade cryptography.** Only audited RustCrypto crates are used, and the vault code has no
-  `unsafe` blocks. The desktop app uses `unsafe` only to call the Windows API (window and tray
-  control).
+  `unsafe` blocks. The desktop app uses `unsafe` only to call the Windows API (window control; the
+  tray icon's own calls live in the suite's `craft-tray`).
 - **Same code on every platform.** The Android app runs the same Rust core as the desktop (through
   UniFFI), so the file format and the cryptography are one implementation, tested against shared
   test vaults.
