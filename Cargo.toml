@@ -69,6 +69,9 @@ craft-update = { path = "libs/craft-libs/crates/update", features = ["egui", "ic
 # Linux: a escolha clara/escura do desktop chega ao `ctx.system_theme()` (o winit não informa lá);
 # fonte no local-libs, espelhada aqui pelo sync.ps1.
 craft-desktop-theme = { path = "libs/craft-libs/crates/desktop-theme" }
+# `graphics`: the window's backends (DirectX 12 alone on Windows; a faulting Vulkan or GL driver
+# otherwise takes the process down before the window appears).
+craft-platform = { path = "libs/craft-libs/crates/platform", features = ["eframe"] }
 # Os ícones dos conceitos comuns da suíte (tema, configurações, busca…) e o botão de tema; fonte: local-libs.
 craft-icons = { path = "libs/craft-libs/crates/icons", features = ["egui"] }
 # A paleta de comandos da suíte (lupa e Ctrl+K); fonte: local-libs.

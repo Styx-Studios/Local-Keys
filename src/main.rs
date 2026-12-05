@@ -120,7 +120,7 @@ fn main() -> eframe::Result<()> {
     i18n::set_language(&prefs.language);
     // "Abrir com" / duplo clique num `.tkeys`: o Explorer e o `%F` do .desktop mandam o caminho no argv.
     let initial_vault = vault_from_args(std::env::args_os().skip(1));
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
             .with_inner_size([480.0, 660.0])
@@ -128,6 +128,8 @@ fn main() -> eframe::Result<()> {
             .with_icon(load_window_icon()),
         ..Default::default()
     };
+    // Before the window exists: on Windows, DirectX 12 alone (see `craft_platform::graphics`).
+    craft_platform::graphics::configure(&mut options);
     eframe::run_native(
         APP_ID,
         options,
