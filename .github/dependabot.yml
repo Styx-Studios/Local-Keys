@@ -1,10 +1,11 @@
 version: 2
 updates:
-  # Dependências Cargo são pinadas por política (local-deps/WORKFLOW.md): mudam
-  # só pelo fluxo de inventário + changelog, então sem ecossistema cargo aqui.
-  # Mantém os GitHub Actions dos workflows.
+  # Cargo dependencies are pinned by policy (local-deps/WORKFLOW.md): they change
+  # only through the inventory + changelog flow, so no cargo ecosystem here.
+  # Keeps the workflows' GitHub Actions up to date.
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # "/" covers .github/workflows; the Android composite action lives in .github/actions.
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: "daily"
       time: "06:00"
