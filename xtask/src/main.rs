@@ -15,6 +15,23 @@ mod wix_check;
 use std::fs;
 use std::process::Command;
 
+/// The bash that runs this repository's scripts. On Windows, the one Git for Windows installs: a bare
+/// `bash` resolves to `System32\bash.exe` first, the WSL launcher, and once WSL has a distribution the
+/// script runs inside Linux (no git there, other paths) instead of failing to start.
+fn bash() -> std::path::PathBuf {
+    if cfg!(windows) {
+        let git_bash = |var: &str, rest: &str| std::env::var_os(var).map(|dir| std::path::PathBuf::from(dir).join(rest));
+        let found = [git_bash("ProgramFiles", "Git/bin/bash.exe"), git_bash("LocalAppData", "Programs/Git/bin/bash.exe")]
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file());
+        if let Some(path) = found {
+            return path;
+        }
+    }
+    "bash".into()
+}
+
 fn main() {
     let task = std::env::args().nth(1);
     match task.as_deref() {
@@ -178,7 +195,7 @@ fn ci() -> Result<(), String> {
     } else {
         eprintln!("aviso: cargo-deny não instalado (cargo install cargo-deny --locked): pulado, o CI roda");
     }
-    let mut c = Command::new("bash");
+    let mut c = Command::new(bash());
     c.arg("scripts/check-mirror.sh");
     match c.status() {
         Ok(status) if status.success() => Ok(()),
