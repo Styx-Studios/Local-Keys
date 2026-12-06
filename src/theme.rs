@@ -62,13 +62,11 @@ impl Tokens {
             hover: Color32::from_black_alpha(14),
             pressed: Color32::from_black_alpha(28),
             // 6,0:1 contra branco cru. O pill pinta ×0,9 (alfa 230) em repouso e ×1,12 no hover:
-            // 4,85–4,98 com a tinta branca sobre o cartão/base. Sobre o hover dos chips: 4,8:1.
+            // 4,85–4,98 com a tinta branca sobre o cartão/base. Sobre o hover dos chips: 4,7:1.
             accent: Color32::from_rgb(0x24, 0x71, 0x3f),
             // Tinta da opção marcada: 5,1:1 sobre a `selection` clara (o accent cheio dava 3,0:1).
             accent_text: Color32::from_rgb(0x1a, 0x5c, 0x34),
-            // O antigo accent ×0,35 composto dava #b3d1c0 sobre o cartão e #abc9b6 sobre a base; este
-            // token é #b9d5c3 (4–6 níveis mais claro no cartão, 12–14 na base), OPACO para não depender
-            // do fundo.
+            // A lavagem do accent, OPACA para não depender do fundo.
             selection: Color32::from_rgb(0xb9, 0xd5, 0xc3),
             // Sobre o cartão do diálogo, que no claro é branco: 5,9:1 (aviso) e 7,3:1 (erro) — AA para texto pequeno.
             warn: Color32::from_rgb(0x8a, 0x5a, 0x00),
@@ -93,8 +91,7 @@ impl Tokens {
             accent: Color32::from_rgb(0x7c, 0xbf, 0x7f),
             // Tinta da opção marcada: 5,6:1 sobre a `selection` escura (o accent cheio dava 3,8:1).
             accent_text: Color32::from_rgb(0xa7, 0xd8, 0xaa),
-            // O antigo accent ×0,35 composto sobre o cartão dava #344f36; este token é #354f37 (um
-            // nível mais claro), OPACO.
+            // A lavagem do accent, OPACA para não depender do fundo.
             selection: Color32::from_rgb(0x35, 0x4f, 0x37),
             // Sobre o cartão do diálogo escuro (#19191c): 8,0:1 (aviso) e 6,4:1 (erro).
             warn: Color32::from_rgb(0xe6, 0xa2, 0x3c),
