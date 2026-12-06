@@ -42,6 +42,13 @@ when you ask (it shows a summary before writing anything).
 - Android: autofill in apps and browsers, the Android 14+ credential provider (passwords and passkeys),
   and fingerprint unlock.
 
+### Keyboard only and screen readers
+
+On the desktop, Tab and Shift+Tab walk every control of each screen and dialog, and Space or Enter activates the focused one.
+A test walks them, so a control that Tab cannot reach fails the build.
+Controls announce their name and role to screen readers through AccessKit (UI Automation on Windows, AT-SPI on Linux).
+We have not yet run the app end to end with NVDA, Narrator or Orca: if something reads wrong or cannot be reached, please open an issue.
+
 What is planned or missing is in the [roadmap](ROADMAP.md).
 
 ## How your vault is protected
