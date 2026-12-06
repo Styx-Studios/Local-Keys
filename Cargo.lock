@@ -1167,6 +1167,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-a11y"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui_kittest",
+]
+
+[[package]]
 name = "craft-desktop-theme"
 version = "0.1.0"
 dependencies = [
@@ -3592,6 +3600,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "clipboard-win",
+ "craft-a11y",
  "craft-desktop-theme",
  "craft-i18n",
  "craft-icons",

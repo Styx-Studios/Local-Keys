@@ -91,6 +91,8 @@ rqrr = { version = "0.11.0", default-features = false }
 localkeys-core = { path = "crates/core", features = ["test-support"] }
 # Testes de UI sem janela (egui_kittest): a barra, as Configurações e a paleta respondem a cliques e teclas.
 egui_kittest = { version = "0.37", default-features = false, features = ["wgpu"] }
+# Keyboard reach: Tab stops at every enabled input widget of each screen and dialog.
+craft-a11y = { path = "libs/craft-libs/crates/a11y" }
 qrcodegen = "1.8.0"
 
 [target.'cfg(windows)'.dependencies]

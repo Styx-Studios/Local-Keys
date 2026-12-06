@@ -5766,3 +5766,75 @@ fn a_save_error_is_shown_once_not_in_the_banner_and_the_error_line() {
     assert!(harness.state().err.is_none(), "o texto do save não vai também para `err`: {:?}", harness.state().err);
     vault_writable(Path::new(&harness.state().path), original);
 }
+
+/// Uma tela ou diálogo para o teste do Tab: o nome e como chegar nele a partir de um cofre destrancado.
+type Reach = (&'static str, fn(&mut KeysApp));
+
+/// As telas do cofre e os diálogos que abrem por uma bandeira ou por um pedido de confirmação.
+fn reach_setups() -> Vec<Reach> {
+    vec![
+        ("vault", |_| {}),
+        ("new-kind", |app| app.new_kind_open = true),
+        ("generator", |app| app.gen_open = true),
+        ("change-password", |app| app.change_open = true),
+        ("import", |app| app.import_open = true),
+        ("export", |app| app.export_open = true),
+        ("export-vault", |app| app.export_vault_open = true),
+        ("folders", |app| app.folders_open = true),
+        ("new-folder", |app| app.folder_new_open = true),
+        ("trash", |app| app.trash_open = true),
+        ("settings", |app| app.settings_open = true),
+        ("palette", |app| app.palette.open()),
+        ("sync", |app| {
+            app.sync_plan = Some(crate::SyncPlan {
+                other_path: r"C:\Users\joao\OneDrive\cofre.tkeys".into(),
+                merged: app.raw.clone().expect("cofre"),
+                summary: crate::merge::MergeSummary { added: 1, to_other: 1, ..Default::default() },
+            });
+            app.sync_open = true;
+        }),
+        ("merge", |app| {
+            app.merge_open = true;
+            app.merge_path = r"C:\Users\joao\OneDrive\outro.tkeys".into();
+        }),
+        ("delete-confirm", |app| app.delete_ask = Some(("x".into(), "192.168.1.34".into()))),
+        ("batch-delete-confirm", |app| app.batch_delete_ask = Some(2)),
+        ("attachments", |app| {
+            let id = item_id(app, "1lib.sk");
+            app.attach_item = Some(id);
+        }),
+        ("form-login", |app| app.open_add_form(NewKind::Login)),
+        ("form-login-attachments", |app| {
+            app.open_add_form(NewKind::Login);
+            app.form_attachments.push(pending("contrato.pdf"));
+        }),
+        ("form-card", |app| app.open_add_form(NewKind::Card)),
+        ("form-identity", |app| app.open_add_form(NewKind::Identity)),
+        ("form-note", |app| app.open_add_form(NewKind::Note)),
+        ("form-free-item", |app| app.open_add_form(NewKind::FreeItem)),
+        ("form-edit", |app| {
+            let id = item_id(app, "account.matrix.org");
+            app.open_edit_form(&id);
+        }),
+    ]
+}
+
+/// O Tab chega em todo controle habilitado de cada tela e diálogo (cofre trancado e destrancado).
+#[test]
+fn tab_reaches_every_control() {
+    let mut problems = Vec::new();
+    let mut check = |name: &str, app: KeysApp| {
+        let mut harness = harness(app);
+        harness.run_steps(4);
+        for finding in craft_a11y::not_reached_by_tab(&mut harness, &craft_a11y::Options::default()) {
+            problems.push(format!("{name}: {finding}"));
+        }
+    };
+    check("locked", app("tab-reach", Prefs::new("en", ThemeMode::Light)));
+    for (name, setup) in reach_setups() {
+        let mut app = unlocked("tab-reach", Prefs::new("en", ThemeMode::Light));
+        setup(&mut app);
+        check(name, app);
+    }
+    assert!(problems.is_empty(), "o Tab não chega em: {problems:#?}");
+}
