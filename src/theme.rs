@@ -14,7 +14,8 @@ fn preference(mode: ThemeMode) -> egui::ThemePreference {
     }
 }
 
-/// As cores da identidade do LocalKeys; widgets nunca hard-codam cor.
+/// As cores do LocalKeys: os cinzas neutros da suíte (os do Local PDF) e o verde do app como destaque;
+/// widgets nunca hard-codam cor.
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
     pub dark: bool,
@@ -50,13 +51,14 @@ impl Tokens {
     pub fn light() -> Self {
         Tokens {
             dark: false,
-            base: Color32::from_rgb(0xf2, 0xf3, 0xf1),
+            base: Color32::from_rgb(0xf1, 0xf1, 0xf3),
             input: Color32::from_rgb(0xff, 0xff, 0xff),
             border: Color32::from_black_alpha(25),
             border_strong: Color32::from_black_alpha(55),
-            text: Color32::from_rgb(0x1f, 0x26, 0x21),
-            // Secundário opaco: 6,7:1 na base, 7,5:1 no cartão, 6,0:1 no hover e 6,5:1 na linha da paleta.
-            muted: Color32::from_rgb(0x4a, 0x58, 0x4f),
+            text: Color32::from_rgb(0x22, 0x22, 0x26),
+            // Secundário opaco: 6,5:1 na base, 7,4:1 no cartão, 5,8:1 no hover e 5,1:1 no pressionado sobre a base
+            // (o #5e5e66 do Local PDF dava 4,47:1 ali).
+            muted: Color32::from_rgb(0x55, 0x55, 0x5d),
             hover: Color32::from_black_alpha(14),
             pressed: Color32::from_black_alpha(28),
             // 6,0:1 contra branco cru. O pill pinta ×0,9 (alfa 230) em repouso e ×1,12 no hover:
@@ -79,13 +81,13 @@ impl Tokens {
     pub fn dark() -> Self {
         Tokens {
             dark: true,
-            base: Color32::from_rgb(0x16, 0x1b, 0x17),
-            input: Color32::from_rgb(0x0e, 0x12, 0x0f),
+            base: Color32::from_rgb(0x26, 0x26, 0x2a),
+            input: Color32::from_rgb(0x19, 0x19, 0x1c),
             border: Color32::from_white_alpha(30),
             border_strong: Color32::from_white_alpha(65),
-            text: Color32::from_rgb(0xdf, 0xe7, 0xdf),
-            // Secundário opaco: 7,0:1 na base, 7,5:1 no cartão, 5,9:1 no hover e 6,1:1 na linha da paleta.
-            muted: Color32::from_rgb(0x9a, 0xa7, 0x9d),
+            text: Color32::from_rgb(0xec, 0xec, 0xef),
+            // Secundário opaco: 6,8:1 na base, 8,0:1 no cartão, 5,6:1 no hover e 6,5:1 na linha da paleta.
+            muted: Color32::from_rgb(0xae, 0xae, 0xb6),
             hover: Color32::from_white_alpha(16),
             pressed: Color32::from_white_alpha(30),
             accent: Color32::from_rgb(0x7c, 0xbf, 0x7f),
@@ -94,7 +96,7 @@ impl Tokens {
             // O antigo accent ×0,35 composto sobre o cartão dava #344f36; este token é #354f37 (um
             // nível mais claro), OPACO.
             selection: Color32::from_rgb(0x35, 0x4f, 0x37),
-            // Sobre o cartão do diálogo escuro (#0e120f): 8,6:1 (aviso) e 6,8:1 (erro).
+            // Sobre o cartão do diálogo escuro (#19191c): 8,0:1 (aviso) e 6,4:1 (erro).
             warn: Color32::from_rgb(0xe6, 0xa2, 0x3c),
             danger: Color32::from_rgb(0xe8, 0x7c, 0x7c),
             shadow: Color32::from_black_alpha(140),
