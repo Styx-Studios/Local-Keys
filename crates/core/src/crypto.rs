@@ -55,6 +55,26 @@ pub const DEFAULT_M_COST: u32 = 65_536; // KiB → 64 MiB
 pub const DEFAULT_T_COST: u32 = 3; // iterações
 pub const DEFAULT_P_COST: u32 = 1; // lanes (1 = determinístico, sem threads)
 
+// Ceiling on the Argon2 costs a file header may ask for. The costs are read from the file in clear
+// before anything is authenticated, and Argon2 allocates `m_cost` KiB up front: a forged or damaged
+// header asking for 256 GiB aborts the process (allocation failure), and billions of passes hang it.
+// A header above any of these is refused as `BadFormat` before the key is derived.
+//
+// No vault this app could have written is refused: every version of the desktop app (and of the
+// Tauri LocalKeys it came from, and the Android app) writes the defaults above, 65_536 KiB / 3 / 1
+// (`git log -S DEFAULT_M_COST`: never changed since the first commit), and the tests write 8-512 KiB
+// with 1 pass. The ceilings are 16x the default memory (1 GiB), about 10x the passes (32) and 16
+// lanes: room for a future stronger default without opening the door to a header that takes the
+// machine down.
+pub const MAX_M_COST: u32 = 1_048_576; // KiB -> 1 GiB
+pub const MAX_T_COST: u32 = 32;
+pub const MAX_P_COST: u32 = 16;
+
+/// Whether `params` are costs this app accepts from a file header (see [`MAX_M_COST`]).
+pub fn within_ceiling(params: KdfParams) -> bool {
+    params.m_cost <= MAX_M_COST && params.t_cost <= MAX_T_COST && params.p_cost <= MAX_P_COST
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum CryptoError {
     /// Não é um arquivo `.tkeys` (magic errado ou truncado).
@@ -103,6 +123,10 @@ impl Default for KdfParams {
 /// Deriva a chave de 32 bytes da master password com Argon2id.
 /// O retorno é `Zeroizing`: a chave é apagada da memória ao sair de escopo.
 fn derive_key(password: &[u8], salt: &[u8], params: KdfParams) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
+    // Checked here too, so no path (open, create, a future caller) can reach the allocation.
+    if !within_ceiling(params) {
+        return Err(CryptoError::BadFormat);
+    }
     let p = Params::new(params.m_cost, params.t_cost, params.p_cost, Some(KEY_LEN)).map_err(|_| CryptoError::Kdf)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, p);
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
@@ -189,6 +213,10 @@ fn parse_header(file: &[u8]) -> Result<(KdfParams, [u8; SALT_LEN], [u8; NONCE_LE
         t_cost: u32::from_le_bytes(file[12..16].try_into().unwrap()),
         p_cost: u32::from_le_bytes(file[16..20].try_into().unwrap()),
     };
+    // A header asking for absurd costs is not a vault this app wrote (see `MAX_M_COST`).
+    if !within_ceiling(params) {
+        return Err(CryptoError::BadFormat);
+    }
     let salt: [u8; SALT_LEN] = file[20..36].try_into().unwrap();
     let nonce: [u8; NONCE_LEN] = file[36..60].try_into().unwrap();
     Ok((params, salt, nonce))
@@ -418,5 +446,33 @@ mod tests {
         // Dois selos do mesmo retrato: nonce novo (como o `seal` da sessão).
         let outro = save.seal(b"retrato").unwrap();
         assert_ne!(sealed, outro);
+    }
+
+    /// A header that asks for absurd Argon2 costs (a forged or damaged file) is refused with a clean
+    /// error before anything is allocated: 256 GiB of memory, or billions of passes, would otherwise
+    /// abort or hang the app on open.
+    #[test]
+    fn a_forged_header_with_huge_costs_is_refused_before_deriving() {
+        let good = enc("pw", b"x");
+        let forged = |offset: usize, value: u32| {
+            let mut file = good.clone();
+            file[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            file
+        };
+        for (offset, value) in [(8, 0x0FFF_FFFF), (8, u32::MAX), (12, u32::MAX), (16, 0x00FF_FFFF)] {
+            let file = forged(offset, value);
+            assert_eq!(open_vault("pw", &file).err(), Some(CryptoError::BadFormat), "offset {offset} value {value}");
+            let key = [0u8; KEY_LEN];
+            assert_eq!(open_with_key(&key, &file).err(), Some(CryptoError::BadFormat), "offset {offset} value {value}");
+        }
+    }
+
+    /// The ceiling never refuses what this app writes: the defaults, and the light test costs.
+    #[test]
+    fn the_cost_ceiling_accepts_every_cost_the_app_writes() {
+        assert!(within_ceiling(KdfParams::default()));
+        assert!(within_ceiling(TEST_PARAMS));
+        assert!(within_ceiling(KdfParams { m_cost: 8, t_cost: 1, p_cost: 1 }));
+        assert!(!within_ceiling(KdfParams { m_cost: MAX_M_COST + 1, ..KdfParams::default() }));
     }
 }
