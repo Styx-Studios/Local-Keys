@@ -23,3 +23,4 @@ pub mod size;
 pub mod totp;
 pub mod vault;
 pub mod vault_export;
+pub mod vault_file;

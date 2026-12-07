@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 
+use localkeys_core::vault_file::{self, Known, SaveError};
 use localkeys_core::{crypto::SaveKey, vault};
 
 /// De quem é o resultado: o save do cofre aberto (com a versão da memória retratada) ou uma ordem especial
@@ -53,12 +54,49 @@ pub struct Write {
     pub targets: Vec<PathBuf>,
     /// Confere cada arquivo gravado lendo de volta e comparando byte a byte (o "a cópia abre" da sincronização).
     pub verify: bool,
+    /// The open vault's file among the targets, with what this session last read or wrote there. That
+    /// target is saved with [`vault_file::save_vault`]: refused if another program changed it, and its
+    /// previous (verified) state kept as `.bak`. Filled by the app when the write leaves the queue, so it
+    /// is always the latest fingerprint, never the one of when the write was queued.
+    pub guard: Option<Guard>,
 }
+
+/// The open vault's file and what is known to be in it (`None`: nothing, so no check and no `.bak`).
+#[derive(Clone, Debug)]
+pub struct Guard {
+    pub path: PathBuf,
+    pub expect: Option<Known>,
+}
+
+/// Why a write failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError {
+    /// The open vault's file changed on disk since this session read or wrote it: nothing was written.
+    ChangedOnDisk,
+    Failed(String),
+}
+
+impl WriteError {
+    /// What the window shows (translated on the interface thread).
+    pub fn message(&self) -> String {
+        match self {
+            WriteError::ChangedOnDisk => crate::i18n::tr(CHANGED_ON_DISK).to_string(),
+            WriteError::Failed(message) => message.clone(),
+        }
+    }
+}
+
+/// The message of [`WriteError::ChangedOnDisk`]: the English source of the i18n catalogues (a constant, so
+/// the catalogue test in `i18n.rs` checks it by name).
+pub const CHANGED_ON_DISK: &str = "the vault file changed on disk (another program or another copy wrote it), so it was not overwritten; your changes are still here: save a copy to another file, or lock without saving and open the vault again";
 
 /// O resultado de uma gravação: o tamanho do arquivo (o último, quando a ordem grava mais de um).
 pub struct Done {
     pub tag: Tag,
-    pub result: Result<u64, String>,
+    pub result: Result<u64, WriteError>,
+    /// The fingerprint of the bytes written (every target gets the same bytes): what the open vault's file
+    /// now holds when it was one of the targets.
+    pub known: Option<Known>,
 }
 
 struct InFlight {
@@ -82,8 +120,11 @@ impl Writer {
         let (tx, rx) = std::sync::mpsc::channel();
         let gate = self.gate.clone();
         let spawned = std::thread::Builder::new().name("keys-save".into()).spawn(move || {
-            let result = run(write, &gate);
-            let _ = tx.send(Done { tag, result });
+            let (result, known) = match run(write, &gate) {
+                Ok((size, known)) => (Ok(size), Some(known)),
+                Err(error) => (Err(error), None),
+            };
+            let _ = tx.send(Done { tag, result, known });
             ctx.request_repaint();
         });
         spawned.map_err(|error| format!("não deu para subir a thread da gravação: {error}"))?;
@@ -104,7 +145,7 @@ impl Writer {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 let tag = inflight.tag;
                 self.inflight = None;
-                Some(Done { tag, result: Err("a gravação terminou sem resultado".into()) })
+                Some(Done { tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None })
             }
         }
     }
@@ -116,7 +157,7 @@ impl Writer {
         let inflight = self.inflight.take()?;
         match inflight.rx.recv() {
             Ok(done) => Some(done),
-            Err(_) => Some(Done { tag: inflight.tag, result: Err("a gravação terminou sem resultado".into()) }),
+            Err(_) => Some(Done { tag: inflight.tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None }),
         }
     }
 
@@ -146,12 +187,12 @@ impl Default for Writer {
     }
 }
 
-fn run(write: Write, gate: &Gate) -> Result<u64, String> {
+fn run(write: Write, gate: &Gate) -> Result<(u64, Known), WriteError> {
     let sealed = match write.body {
         Body::Sealed(file) => file,
         Body::Vault { raw, key } => {
-            let bytes = serde_json::to_vec(&raw).map_err(|error| error.to_string())?;
-            let sealed = key.seal(&bytes).map_err(|error| error.to_string())?;
+            let bytes = serde_json::to_vec(&raw).map_err(|error| WriteError::Failed(error.to_string()))?;
+            let sealed = key.seal(&bytes).map_err(|error| WriteError::Failed(error.to_string()))?;
             drop(bytes);
             // A chave morre AQUI: a parte lenta (gravar centenas de MB) não segura segredo nenhum.
             drop(key);
@@ -161,16 +202,23 @@ fn run(write: Write, gate: &Gate) -> Result<u64, String> {
     gate.checkpoint();
     let mut size = 0;
     for target in &write.targets {
-        vault::atomic_write(target, &sealed)?;
+        match &write.guard {
+            Some(guard) if &guard.path == target => match vault_file::save_vault(target, &sealed, guard.expect.as_ref()) {
+                Ok(_) => {}
+                Err(SaveError::ChangedOnDisk) => return Err(WriteError::ChangedOnDisk),
+                Err(SaveError::Io(message)) => return Err(WriteError::Failed(message)),
+            },
+            _ => vault::atomic_write(target, &sealed).map_err(WriteError::Failed)?,
+        }
         if write.verify {
-            let written = std::fs::read(target).map_err(|error| format!("falha ao ler '{}': {error}", target.display()))?;
+            let written = std::fs::read(target).map_err(|error| WriteError::Failed(format!("falha ao ler '{}': {error}", target.display())))?;
             if written != sealed {
-                return Err(format!("a cópia '{}' não confere com o que foi gravado", target.display()));
+                return Err(WriteError::Failed(format!("a cópia '{}' não confere com o que foi gravado", target.display())));
             }
         }
         size = sealed.len() as u64;
     }
-    Ok(size)
+    Ok((size, Known::of(&sealed)))
 }
 
 /// O portão do teste (e um no-op em produção): a gravação para antes do `atomic_write` enquanto o teste
@@ -268,7 +316,7 @@ mod tests {
         let raw = serde_json::json!({"version": 1, "folders": [], "items": []});
         writer
             .start(
-                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path.clone()], verify: false },
+                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path.clone()], verify: false, guard: None },
                 Tag::Snapshot { epoch: 1, version: 7 },
                 egui::Context::default(),
             )
@@ -290,7 +338,7 @@ mod tests {
         let raw = serde_json::json!({"version": 1, "folders": [], "items": []});
         writer
             .start(
-                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path], verify: false },
+                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path], verify: false, guard: None },
                 Tag::Special { epoch: 0 },
                 egui::Context::default(),
             )
@@ -313,7 +361,7 @@ mod tests {
         let raw = serde_json::json!({"version": 1, "folders": [], "items": []});
         writer
             .start(
-                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path.clone()], verify: false },
+                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path.clone()], verify: false, guard: None },
                 Tag::Special { epoch: 0 },
                 egui::Context::default(),
             )
@@ -337,7 +385,7 @@ mod tests {
         let raw = serde_json::json!({"version": 1, "folders": [], "items": []});
         writer
             .start(
-                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path], verify: true },
+                Write { body: Body::Vault { raw, key: save_key() }, targets: vec![path], verify: true, guard: None },
                 Tag::Special { epoch: 0 },
                 egui::Context::default(),
             )

@@ -96,6 +96,8 @@ pub struct Unlocked {
     pub quick: bool,
     /// Tamanho do arquivo lido: o aviso de tamanho ao anexar usa esse número em vez de um `metadata` na UI.
     pub file_bytes: u64,
+    /// The fingerprint of the bytes that just decrypted: the baseline the first save compares the file with.
+    pub known: localkeys_core::vault_file::Known,
 }
 
 /// Cofre novo: o `.tkeys` já cifrado (a gravação fica na UI).
@@ -253,7 +255,7 @@ fn unlock(path: &str, password: &str, quick: bool) -> Result<Unlocked, JobError>
     let file = std::fs::read(path).map_err(|e| JobError::Msg(format!("{path}: {e}")))?;
     let (plaintext, session) = crypto::open_vault(password, &file).map_err(crypto_err)?;
     let raw = serde_json::from_slice::<serde_json::Value>(&plaintext).map_err(|_| JobError::Msg("vault não é JSON válido".into()))?;
-    Ok(Unlocked { path: path.to_string(), raw, session, quick, file_bytes: file.len() as u64 })
+    Ok(Unlocked { path: path.to_string(), raw, session, quick, file_bytes: file.len() as u64, known: localkeys_core::vault_file::Known::of(&file) })
 }
 
 /// Deriva a chave e devolve o `.tkeys` cifrado pronto; a gravação atômica fica

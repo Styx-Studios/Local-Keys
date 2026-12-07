@@ -141,10 +141,12 @@ mod tests {
     #[test]
     fn every_text_is_translated() {
         let sources = [include_str!("main.rs"), include_str!("shell.rs"), include_str!("selection_ui.rs")];
+        // Texts kept in a constant (too long for one `tr("…")` line), checked by name.
+        let constants = [crate::save::CHANGED_ON_DISK];
         let mut missing = Vec::new();
         for code in ["pt-br", "es"] {
             set_language(code);
-            for text in sources.iter().flat_map(|source| literals(source)) {
+            for text in sources.iter().flat_map(|source| literals(source)).chain(constants) {
                 if I18N.t(current(), text) == text && !untranslated_on_purpose(text) {
                     missing.push(format!("{code}: {text}"));
                 }

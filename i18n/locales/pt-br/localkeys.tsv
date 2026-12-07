@@ -323,3 +323,4 @@ filter	All	Todos
 	Replace	Substituir
 	Lock without saving	Trancar sem salvar
 	the vault could not be saved	não deu para salvar o cofre
+	the vault file changed on disk (another program or another copy wrote it), so it was not overwritten; your changes are still here: save a copy to another file, or lock without saving and open the vault again	o arquivo do cofre mudou no disco (outro programa ou outra cópia o gravou), então não foi sobrescrito; suas mudanças continuam aqui: salve uma cópia em outro arquivo, ou tranque sem salvar e abra o cofre de novo

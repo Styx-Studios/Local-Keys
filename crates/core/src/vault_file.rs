@@ -1,0 +1,340 @@
+//! Writing the `.tkeys` file: atomic replacement, the `.bak` of the last good state, and the check that
+//! no other program changed the file since this session read or wrote it.
+//!
+//! - [`atomic_write`] stages the bytes in a temp file of its own beside the target (unique name), forces
+//!   them to disk (`sync_all`), then renames it over the target. A failure is an error and the target is
+//!   left as it was; the temp file is removed. On Windows a rename refused because another program (a
+//!   sync client, an antivirus) holds the target for a moment is tried again a few times.
+//! - [`save_vault`] is the save of the OPEN vault. Before writing it reads the file on disk and compares it
+//!   with what this session last read (and decrypted) or wrote there ([`Known`]). If it differs, another
+//!   program changed it: nothing is written ([`SaveError::ChangedOnDisk`]) and the caller keeps its
+//!   changes in memory. If it is the same, those bytes are known to be a good vault, and only then they
+//!   become `<file>.bak`; a corrupt current file can therefore never replace a good backup. A `.bak` that
+//!   cannot be written fails the save: a save that would silently run without its backup is not done.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+/// What this session knows the vault file holds: its length and SHA-256.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Known {
+    len: u64,
+    digest: [u8; 32],
+}
+
+impl Known {
+    /// The fingerprint of `bytes` (the file as read, or as just written).
+    pub fn of(bytes: &[u8]) -> Self {
+        Known { len: bytes.len() as u64, digest: Sha256::digest(bytes).into() }
+    }
+}
+
+/// Why [`save_vault`] did not write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// The file on disk is not what this session last read or wrote: another program changed it.
+    ChangedOnDisk,
+    /// The filesystem refused (the message says what); the file on disk was left as it was.
+    Io(String),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveError::ChangedOnDisk => f.write_str("the vault file changed on disk"),
+            SaveError::Io(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+/// Where the backup of `path` lives: `<file>.bak` beside it.
+pub fn backup_path(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.bak", path.display()))
+}
+
+/// Saves the open vault: `bytes` replace the file at `path`, the previous good state goes to `.bak`.
+///
+/// `expect` is what this session last read or wrote at `path`. With it, a file that differs is not
+/// overwritten ([`SaveError::ChangedOnDisk`]) and a file that matches becomes the `.bak`. Without it
+/// (nothing known about the file) no `.bak` is made: an unverified file must not replace a good backup.
+/// A file that is gone is written again (there is nothing on disk to lose). Returns the fingerprint of
+/// what is now on disk, for the next save.
+pub fn save_vault(path: &Path, bytes: &[u8], expect: Option<&Known>) -> Result<Known, SaveError> {
+    let current = match fs::read(path) {
+        Ok(current) => Some(current),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(SaveError::Io(format!("cannot read '{}' before saving: {error}", path.display()))),
+    };
+    if let (Some(expect), Some(current)) = (expect, current) {
+        if Known::of(&current) != *expect {
+            return Err(SaveError::ChangedOnDisk);
+        }
+        let backup = backup_path(path);
+        atomic_write(&backup, &current).map_err(|error| SaveError::Io(format!("cannot write the backup '{}': {error}", backup.display())))?;
+    }
+    atomic_write(path, bytes).map_err(SaveError::Io)?;
+    Ok(Known::of(bytes))
+}
+
+/// Writes `bytes` to `path` through a synced temp file and a rename. On error the file that was at
+/// `path` is untouched and no temp file is left behind.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_with(path, bytes, &SYSTEM).map_err(|error| format!("cannot save '{}': {error}; the file on disk was left unchanged", path.display()))
+}
+
+/// How many times a rename refused by a busy target is tried again, and the base pause between tries
+/// (it grows with each one: 40, 80, 120, 160 ms).
+const RENAME_RETRIES: u32 = 4;
+const RENAME_PAUSE: Duration = Duration::from_millis(40);
+
+/// The filesystem steps of a write, as plain function pointers so a test can make one fail.
+struct Steps {
+    create: fn(&Path) -> io::Result<File>,
+    fill: fn(&mut File, &[u8]) -> io::Result<()>,
+    rename: fn(&Path, &Path) -> io::Result<()>,
+}
+
+const SYSTEM: Steps = Steps { create: create_new, fill: fill_and_sync, rename: |from, to| fs::rename(from, to) };
+
+fn create_new(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+fn fill_and_sync(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    // On disk before the rename makes them the vault: a power cut right after must not leave a file
+    // that names blocks never written.
+    file.sync_all()
+}
+
+fn write_with(path: &Path, bytes: &[u8], steps: &Steps) -> io::Result<()> {
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?.to_string_lossy().to_string();
+    let mut staged = Staged::create(path, &name, steps)?;
+    let file = staged.file.as_mut().ok_or_else(|| io::Error::other("the temporary file is closed"))?;
+    (steps.fill)(file, bytes)?;
+    staged.commit(path, steps)?;
+    sync_parent(path);
+    Ok(())
+}
+
+/// A temp file this write owns. Dropped before the rename succeeded, it is removed.
+struct Staged {
+    path: PathBuf,
+    file: Option<File>,
+    committed: bool,
+}
+
+impl Staged {
+    fn create(target: &Path, name: &str, steps: &Steps) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A short stem: the temp name must still fit when the target's name is near the limit.
+        let stem: String = name.chars().take(40).collect();
+        let mut last = io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary file name");
+        for _ in 0..64 {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = target.with_file_name(format!(".{stem}.{}-{id}.tmp", std::process::id()));
+            match (steps.create)(&path) {
+                Ok(file) => return Ok(Self { path, file: Some(file), committed: false }),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last)
+    }
+
+    fn commit(&mut self, target: &Path, steps: &Steps) -> io::Result<()> {
+        // Closed first: Windows refuses to rename a file that is still open.
+        drop(self.file.take());
+        let mut attempt = 0;
+        loop {
+            match (steps.rename)(&self.path, target) {
+                Ok(()) => {
+                    self.committed = true;
+                    return Ok(());
+                }
+                Err(error) if attempt < RENAME_RETRIES && busy(&error) => {
+                    attempt += 1;
+                    std::thread::sleep(RENAME_PAUSE * attempt);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if !self.committed {
+            // Best effort: a folder that refused the write may refuse this too, and the caller already has
+            // the error that matters. Only our own temp file is ever removed, never the target.
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Errors a second try can fix: on Windows a sync client, an indexer or an antivirus holds the target
+/// for a moment and the replace fails with access denied (5), a sharing violation (32) or a lock
+/// violation (33).
+fn busy(error: &io::Error) -> bool {
+    const WINDOWS_BUSY: [i32; 3] = [5, 32, 33];
+    if cfg!(windows) && error.raw_os_error().is_some_and(|code| WINDOWS_BUSY.contains(&code)) {
+        return true;
+    }
+    matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock)
+}
+
+/// On Unix the rename lives in the folder's table: syncing the folder makes it survive a power cut. Best
+/// effort - some filesystems refuse to open or sync a folder, and the file's own bytes are already on disk.
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+        if let Ok(folder) = File::open(parent) {
+            let _ = folder.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scratch directory of this test, removed when the guard drops.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let path = std::env::temp_dir().join(format!("localkeys-vault-file-{tag}-{nanos}"));
+            fs::create_dir_all(&path).expect("scratch dir");
+            Self(path)
+        }
+
+        fn vault(&self, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join("v.tkeys");
+            fs::write(&path, bytes).expect("seed");
+            path
+        }
+
+        fn entries(&self) -> Vec<String> {
+            let mut names: Vec<String> =
+                fs::read_dir(&self.0).expect("list").filter_map(Result::ok).map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn refused(_: &Path) -> io::Result<File> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only folder"))
+    }
+
+    fn disk_full(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        file.write_all(&bytes[..bytes.len() / 2])?;
+        Err(io::Error::new(io::ErrorKind::StorageFull, "no space left on device"))
+    }
+
+    fn held(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "held by another program"))
+    }
+
+    #[test]
+    fn a_temp_file_that_cannot_be_written_leaves_the_vault_intact() {
+        for steps in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: held, ..SYSTEM }] {
+            let scratch = Scratch::new("unwritable");
+            let path = scratch.vault(b"original");
+            assert!(write_with(&path, b"novo cofre", &steps).is_err());
+            assert_eq!(fs::read(&path).expect("read"), b"original");
+            assert_eq!(scratch.entries(), ["v.tkeys"], "a temp file stayed behind");
+        }
+    }
+
+    /// Another program holds the vault without letting it be replaced: the save fails, nothing changes.
+    #[cfg(windows)]
+    #[test]
+    fn a_vault_held_by_another_program_is_left_intact() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        let scratch = Scratch::new("held");
+        let path = scratch.vault(b"original");
+        let holder = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&path).expect("hold");
+        let result = atomic_write(&path, b"novo");
+        drop(holder);
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).expect("read"), b"original");
+        assert_eq!(scratch.entries(), ["v.tkeys"]);
+    }
+
+    #[test]
+    fn the_backup_keeps_the_last_good_state_across_two_saves() {
+        let scratch = Scratch::new("bak");
+        let path = scratch.vault(b"aberto");
+        let known = save_vault(&path, b"primeiro", Some(&Known::of(b"aberto"))).expect("first save");
+        assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"aberto");
+        let known = save_vault(&path, b"segundo", Some(&known)).expect("second save");
+        assert_eq!(fs::read(&path).expect("read"), b"segundo");
+        assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"primeiro");
+        assert_eq!(known, Known::of(b"segundo"));
+        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    }
+
+    /// The file was damaged or replaced outside: the save refuses, the file stays as it is and the good
+    /// backup is not replaced by the damaged file.
+    #[test]
+    fn an_outside_change_is_never_overwritten_nor_backed_up() {
+        let scratch = Scratch::new("outside");
+        let path = scratch.vault(b"aberto");
+        let known = save_vault(&path, b"primeiro", Some(&Known::of(b"aberto"))).expect("first save");
+        fs::write(&path, b"gravado por outro programa").expect("outside write");
+        assert_eq!(save_vault(&path, b"segundo", Some(&known)), Err(SaveError::ChangedOnDisk));
+        assert_eq!(fs::read(&path).expect("read"), b"gravado por outro programa");
+        assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"aberto");
+    }
+
+    /// Nothing known about the file: written, but the unverified old file is not made the backup.
+    #[test]
+    fn an_unverified_file_never_becomes_the_backup() {
+        let scratch = Scratch::new("unverified");
+        let path = scratch.vault(b"desconhecido");
+        fs::write(backup_path(&path), b"bom").expect("seed bak");
+        save_vault(&path, b"novo", None).expect("save");
+        assert_eq!(fs::read(&path).expect("read"), b"novo");
+        assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"bom");
+    }
+
+    /// The backup cannot be written: the save fails and the vault is untouched.
+    #[test]
+    fn a_backup_that_cannot_be_written_fails_the_save() {
+        let scratch = Scratch::new("bak-fails");
+        let path = scratch.vault(b"aberto");
+        // A folder where the backup goes: the rename over it fails on every platform.
+        fs::create_dir(backup_path(&path)).expect("folder in the way");
+        let result = save_vault(&path, b"novo", Some(&Known::of(b"aberto")));
+        assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
+        assert_eq!(fs::read(&path).expect("read"), b"aberto");
+    }
+
+    #[test]
+    fn a_vault_deleted_outside_is_written_again() {
+        let scratch = Scratch::new("gone");
+        let path = scratch.0.join("v.tkeys");
+        save_vault(&path, b"novo", Some(&Known::of(b"aberto"))).expect("save");
+        assert_eq!(fs::read(&path).expect("read"), b"novo");
+    }
+}

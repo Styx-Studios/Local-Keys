@@ -48,19 +48,11 @@ impl ItemKind {
 /// Vault recém-criado — mesma semente do oficial (`lib.rs` do LocalKeys).
 pub const EMPTY_VAULT: &str = r#"{"version":1,"folders":[],"items":[]}"#;
 
-/// Gravação atômica — copiada verbatim do LocalKeys (`lib.rs`): tmp + rename
-/// por cima (atómico em Windows e Unix), com `.bak` do estado anterior. Uma
-/// gravação interrompida não corrompe o vault.
+/// Atomic write of any file (a synced temp file with a unique name, then a rename): see
+/// [`crate::vault_file::atomic_write`]. It makes no `.bak`: the save of the OPEN vault, with the backup
+/// of its last good state and the check for an outside change, is [`crate::vault_file::save_vault`].
 pub fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    if path.exists() {
-        let _ = std::fs::copy(path, format!("{}.bak", path.display()));
-    }
-    let tmp = format!("{}.tmp", path.display());
-    std::fs::write(&tmp, bytes).map_err(|e| format!("falha ao gravar '{tmp}': {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("falha ao substituir '{}': {}", path.display(), e)
-    })
+    crate::vault_file::atomic_write(path, bytes)
 }
 
 /// Linha da lista (visão só do que a UI mostra).
@@ -1412,7 +1404,8 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"um");
         atomic_write(&p, b"dois").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"dois");
-        assert_eq!(std::fs::read(dir.join("v.tkeys.bak")).unwrap(), b"um");
+        // The `.bak` of the open vault is `vault_file::save_vault`'s (tested there); a plain write leaves none.
+        assert!(!dir.join("v.tkeys.bak").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

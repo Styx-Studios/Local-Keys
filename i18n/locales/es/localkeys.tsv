@@ -323,3 +323,4 @@ filter	All	Todos
 	Replace	Reemplazar
 	Lock without saving	Bloquear sin guardar
 	the vault could not be saved	no se pudo guardar la bóveda
+	the vault file changed on disk (another program or another copy wrote it), so it was not overwritten; your changes are still here: save a copy to another file, or lock without saving and open the vault again	el archivo del cofre cambió en el disco (otro programa u otra copia lo escribió), así que no se sobrescribió; tus cambios siguen aquí: guarda una copia en otro archivo, o bloquea sin guardar y abre el cofre de nuevo

@@ -56,7 +56,8 @@ What is planned or missing is in the [roadmap](ROADMAP.md).
 
 - **Key derivation:** Argon2id from your master password and a random salt (64 MiB of memory,
   3 iterations by default). The parameters are stored in the file, so stronger defaults later do not
-  lock out older vaults.
+  lock out older vaults; a file asking for more than 1 GiB, 32 iterations or 16 lanes is refused before
+  any memory is allocated.
 - **Encryption:** XChaCha20-Poly1305 over the whole vault. The file header (format version, KDF
   parameters, salt, nonce) is authenticated as associated data, so tampering with any of it makes the
   vault refuse to open. A wrong password and a modified file give the same error on purpose.
@@ -66,9 +67,11 @@ What is planned or missing is in the [roadmap](ROADMAP.md).
 - **Same code on every platform.** The Android app runs the same Rust core as the desktop (through
   UniFFI), so the file format and the cryptography are one implementation, tested against shared
   test vaults.
-- **Writes are careful.** The vault is written to a temporary file and then renamed, and fields the
-  app does not know are kept as they are. On Android, a change made by another device is detected
-  before saving instead of being overwritten silently.
+- **Writes are careful.** The vault is written to a temporary file, flushed to disk and then renamed, and
+  fields the app does not know are kept as they are. On the desktop, before each save the previous state,
+  checked to be the vault this session opened or wrote, is kept as `<vault>.tkeys.bak`. A change made to
+  the file by another program or device is detected before saving instead of being overwritten silently:
+  on the desktop your changes stay in the window, unsaved, and you can save a copy elsewhere.
 - **Copying a password** marks it so Windows keeps it out of the clipboard history (Win+V) and cloud
   clipboard, and clears it after 30 seconds if it is still there.
 

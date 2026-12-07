@@ -37,6 +37,7 @@ mod ui_tests;
 
 use localkeys_core::{
     bwdecrypt, card, change_kind, cpf, crypto, export, filters, generator, import, kdbx, merge, merge_other, otpauth, totp, vault, vault_export,
+    vault_file,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -999,6 +1000,23 @@ fn state_path() -> std::path::PathBuf {
     config_dir(APP_ID).join("state.json")
 }
 
+/// Writes a NEW vault's file. When the person confirmed replacing a file that was already there (the
+/// "Replace" of the create dialog), that file is kept as `<file>.bak` first, as before: it was not read
+/// in this session, but it is what they would want back if the replace was a mistake, and the `.bak`
+/// belongs to that file, not to a vault this session opened. A backup that cannot be written stops the
+/// create.
+fn create_over(path: &Path, file: &[u8]) -> Result<(), String> {
+    match std::fs::read(path) {
+        Ok(previous) => {
+            let backup = vault_file::backup_path(path);
+            vault::atomic_write(&backup, &previous)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot read '{}' before replacing it: {error}", path.display())),
+    }
+    vault::atomic_write(path, file)
+}
+
 fn remember_last_path(file: &std::path::Path, path: &str) {
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -1312,6 +1330,10 @@ struct KeysApp {
     session_epoch: u64,
     /// O último erro de GRAVAÇÃO do cofre (o "Save" de tentar de novo na linha do erro), separado dos outros.
     save_err: Option<String>,
+    /// What the open vault's file held when this session last read (and decrypted) it or wrote it. A save
+    /// compares the file with it first: a file changed by another program is not overwritten, and only a
+    /// file that matches (so a known-good vault) becomes the `.bak`. `None` while no vault is open.
+    disk_known: Option<vault_file::Known>,
     /// O fechamento foi cancelado porque o save final falhou: o aviso oferece "Quit without saving".
     quit_blocked: bool,
     /// O trancar foi barrado porque o save falhou: o aviso oferece "Lock without saving".
@@ -1480,6 +1502,7 @@ impl KeysApp {
             saved_version: 0,
             session_epoch: 0,
             save_err: None,
+            disk_known: None,
             quit_blocked: false,
             lock_blocked: false,
             force_quit: false,
@@ -1632,6 +1655,7 @@ impl KeysApp {
         self.saved_version = 0;
         self.session_epoch = self.session_epoch.wrapping_add(1);
         self.save_err = None;
+        self.disk_known = None;
         self.lock_blocked = false;
         self.quit_blocked = false;
         self.write_wait = None;
@@ -1806,6 +1830,8 @@ impl KeysApp {
                 Ok(raw) => {
                     self.path = path.clone();
                     self.adopt(session, raw);
+                    // The bytes that just decrypted: a good vault, the baseline of the next save.
+                    self.disk_known = Some(vault_file::Known::of(&file));
                     remember_last_path(&self.state_file, &path);
                 }
                 Err(_) => self.err = Some(tr("the vault is not valid JSON").into()),
@@ -1969,8 +1995,10 @@ impl KeysApp {
         let epoch = self.session_epoch;
         self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Snapshot { epoch: queued, .. } if *queued == epoch));
         let tag = save::Tag::Snapshot { epoch, version: self.state_version };
-        self.write_queue
-            .push_back((save::Write { body: save::Body::Vault { raw, key: session.save_key() }, targets: vec![path], verify: false }, tag));
+        self.write_queue.push_back((
+            save::Write { body: save::Body::Vault { raw, key: session.save_key() }, targets: vec![path], verify: false, guard: None },
+            tag,
+        ));
         self.pump_writes();
     }
 
@@ -1998,19 +2026,37 @@ impl KeysApp {
         // `inflight_write` pode ter sido zerado no trancar com a thread ainda gravando: o `Writer` é quem diz
         // se há pedido na mão.
         while self.inflight_write.is_none() && !self.writer.is_busy() {
-            let Some((write, tag)) = self.write_queue.pop_front() else {
+            let Some((mut write, tag)) = self.write_queue.pop_front() else {
                 return;
             };
+            write.guard = self.guard_for(tag);
             let ctx = self.app_ctx.clone();
             match self.writer.start(write, tag, ctx) {
                 Ok(()) => self.inflight_write = Some(tag),
                 Err(error) => {
                     // Sem thread não há gravação: o erro vai para a tela como uma falha do save.
-                    self.on_write_done(save::Done { tag, result: Err(error) });
+                    self.on_write_done(save::Done { tag, result: Err(save::WriteError::Failed(error)), known: None });
                     return;
                 }
             }
         }
+    }
+
+    /// The open vault's file and what is known to be in it, for a write leaving the queue now. Only a write
+    /// of THIS session is guarded: one left over from a vault already locked goes out as a plain atomic write
+    /// (its session's knowledge of the file is gone; it makes no `.bak` and checks nothing).
+    fn guard_for(&self, tag: save::Tag) -> Option<save::Guard> {
+        let epoch = match tag {
+            save::Tag::Snapshot { epoch, .. } | save::Tag::Special { epoch } | save::Tag::Rekey { epoch } => epoch,
+        };
+        if epoch != self.session_epoch || self.session.is_none() {
+            return None;
+        }
+        let path = PathBuf::from(self.path.trim());
+        if path.as_os_str().is_empty() {
+            return None;
+        }
+        Some(save::Guard { path, expect: self.disk_known })
     }
 
     /// Drena o resultado da gravação no início do quadro e segue a fila.
@@ -2037,6 +2083,9 @@ impl KeysApp {
                     Ok(size) => {
                         // O tamanho guardado é o do arquivo que acabou de ser gravado: o aviso de anexo não faz `metadata`.
                         self.vault_bytes = size;
+                        if done.known.is_some() {
+                            self.disk_known = done.known;
+                        }
                         self.saved_version = self.saved_version.max(version);
                         if self.err.as_deref() == self.save_err.as_deref() {
                             self.err = None;
@@ -2048,7 +2097,7 @@ impl KeysApp {
                         }
                     }
                     // O erro do save aparece no aviso "Unsaved changes" (não também na linha de erro).
-                    Err(error) => self.save_err = Some(error),
+                    Err(error) => self.save_err = Some(error.message()),
                 }
             }
             save::Tag::Rekey { epoch } => {
@@ -2076,7 +2125,7 @@ impl KeysApp {
                         // O arquivo não mudou: o cofre continua destrancado com a senha antiga.
                         if current {
                             self.write_wait = None;
-                            self.err = Some(error);
+                            self.err = Some(error.message());
                         }
                     }
                 }
@@ -2096,8 +2145,14 @@ impl KeysApp {
                     // A troca de senha tem tag própria (`Tag::Rekey`).
                     WriteWait::Rekey => {}
                     WriteWait::Sync => match done.result {
-                        Ok(size) => self.adopt_synced(size),
-                        Err(error) => self.err = Some(format!("{}: {error}", tr("could not write the copy"))),
+                        Ok(size) => {
+                            // Both copies, the open vault's file included, now hold these bytes.
+                            if done.known.is_some() {
+                                self.disk_known = done.known;
+                            }
+                            self.adopt_synced(size);
+                        }
+                        Err(error) => self.err = Some(format!("{}: {}", tr("could not write the copy"), error.message())),
                     },
                     WriteWait::Carry { destino, version } => match done.result {
                         Ok(size) => {
@@ -2107,12 +2162,14 @@ impl KeysApp {
                             self.err = None;
                             self.vault_bytes = size;
                             self.saved_version = self.saved_version.max(version);
+                            // The copy is the vault now, and what was written there is what it holds.
+                            self.disk_known = done.known;
                             self.path = destino.display().to_string();
                             remember_last_path(&self.state_file, &self.path);
                             let msg = tr("copy checked — this file is the vault now").to_string();
                             self.notice(msg);
                         }
-                        Err(error) => self.err = Some(format!("{}: {error}", tr("could not write the copy"))),
+                        Err(error) => self.err = Some(format!("{}: {}", tr("could not write the copy"), error.message())),
                     },
                 }
                 // Uma edição que ficou esperando a ordem especial (o `write_wait` barra os saves) segue agora, no
@@ -2177,20 +2234,26 @@ impl KeysApp {
             return;
         }
         let version = self.state_version;
+        let expect = self.disk_known;
         let result = serde_json::to_vec(raw)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| session.save_key().seal(&bytes).map_err(|error| error.to_string()))
-            .and_then(|sealed| vault::atomic_write(&path, &sealed).map(|()| sealed.len() as u64));
+            .map_err(|error| save::WriteError::Failed(error.to_string()))
+            .and_then(|bytes| session.save_key().seal(&bytes).map_err(|error| save::WriteError::Failed(error.to_string())))
+            .and_then(|sealed| match vault_file::save_vault(&path, &sealed, expect.as_ref()) {
+                Ok(known) => Ok((sealed.len() as u64, known)),
+                Err(vault_file::SaveError::ChangedOnDisk) => Err(save::WriteError::ChangedOnDisk),
+                Err(vault_file::SaveError::Io(message)) => Err(save::WriteError::Failed(message)),
+            });
         match result {
-            Ok(size) => {
+            Ok((size, known)) => {
                 self.vault_bytes = size;
+                self.disk_known = Some(known);
                 self.saved_version = self.saved_version.max(version);
                 if self.err.as_deref() == self.save_err.as_deref() {
                     self.err = None;
                 }
                 self.save_err = None;
             }
-            Err(error) => self.save_err = Some(error),
+            Err(error) => self.save_err = Some(error.message()),
         }
     }
 
@@ -2549,7 +2612,8 @@ impl KeysApp {
         }
         let Some(session) = self.session.as_ref() else { return };
         let Some(raw) = self.raw.clone() else { return };
-        let write = save::Write { body: save::Body::Vault { raw, key: session.save_key() }, targets: vec![destino.to_path_buf()], verify: true };
+        let write =
+            save::Write { body: save::Body::Vault { raw, key: session.save_key() }, targets: vec![destino.to_path_buf()], verify: true, guard: None };
         self.enqueue_special(write, WriteWait::Carry { destino: destino.to_path_buf(), version: self.state_version });
     }
 
@@ -2619,7 +2683,7 @@ impl KeysApp {
         let Some(plan) = self.sync_plan.as_ref() else { return };
         let Some(session) = self.session.as_ref() else { return };
         let targets = vec![PathBuf::from(&plan.other_path), PathBuf::from(self.path.trim())];
-        let write = save::Write { body: save::Body::Vault { raw: plan.merged.clone(), key: session.save_key() }, targets, verify: true };
+        let write = save::Write { body: save::Body::Vault { raw: plan.merged.clone(), key: session.save_key() }, targets, verify: true, guard: None };
         self.enqueue_special(write, WriteWait::Sync);
     }
 
@@ -3239,13 +3303,14 @@ impl KeysApp {
         self.job_label = None;
         match result {
             JobResult::Unlocked(Ok(unlocked)) => {
-                let Unlocked { path, raw, session, quick, file_bytes } = unlocked;
+                let Unlocked { path, raw, session, quick, file_bytes, known } = unlocked;
                 self.vault_bytes = file_bytes;
                 if quick {
                     self.store_quick_key(&session);
                 }
                 self.path = path.clone();
                 self.adopt(session, raw);
+                self.disk_known = Some(known);
                 remember_last_path(&self.state_file, &path);
                 self.quick_ativa = self.path_has_stored_key();
             }
@@ -3254,7 +3319,7 @@ impl KeysApp {
                 let Created { path, file, raw, session, quick } = created;
                 // Gravação atômica aqui: poucos KB e é ela que decide se o
                 // cofre novo é adotado (disco e memória não divergem).
-                match vault::atomic_write(std::path::Path::new(&path), &file) {
+                match create_over(std::path::Path::new(&path), &file) {
                     Ok(()) => {
                         self.vault_bytes = file.len() as u64;
                         if quick {
@@ -3262,6 +3327,7 @@ impl KeysApp {
                         }
                         self.path = path.clone();
                         self.adopt(session, raw);
+                        self.disk_known = Some(vault_file::Known::of(&file));
                         remember_last_path(&self.state_file, &path);
                     }
                     Err(e) => self.err = Some(e),
@@ -3276,7 +3342,7 @@ impl KeysApp {
                 let Renewed { path, file } = renewed;
                 // A gravação do arquivo recifrado vai para a thread do save (cofre grande) e o `lock()` espera
                 // o resultado: só tranca quando o arquivo novo está no disco.
-                let write = save::Write { body: save::Body::Sealed(file), targets: vec![PathBuf::from(path)], verify: false };
+                let write = save::Write { body: save::Body::Sealed(file), targets: vec![PathBuf::from(path)], verify: false, guard: None };
                 self.enqueue_special(write, WriteWait::Rekey);
             }
             JobResult::MasterChanged(Err(e)) => {

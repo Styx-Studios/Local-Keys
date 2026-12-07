@@ -5414,6 +5414,32 @@ fn the_unsaved_banner_stays_while_dirty_even_after_the_error_line_is_cleared() {
     assert!(harness.query_by_label("Unsaved changes").is_none(), "gravou: o aviso some");
 }
 
+/// Another program (or another copy syncing in) rewrote the vault file while it was open here: the next save
+/// does not write over it. The file stays as the other program left it, the change stays in memory (dirty)
+/// and the window says why, under "Unsaved changes".
+#[test]
+fn a_vault_changed_on_disk_is_not_overwritten_by_the_next_save() {
+    let mut app = unlocked("changed-on-disk", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("changed-on-disk");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let outside = b"written by another program".to_vec();
+    std::fs::write(&app.path, &outside).expect("outside write");
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    wait_writes_in(&mut harness);
+    harness.run_steps(2);
+    assert_eq!(std::fs::read(&harness.state().path).expect("read"), outside, "the outside change was overwritten");
+    assert!(harness.state().is_dirty(), "the change is still only in memory");
+    assert_eq!(item_by_id(harness.state(), &a)["favorite"], serde_json::Value::Bool(true), "the change was kept");
+    assert_eq!(harness.state().save_err.as_deref(), Some(crate::save::WriteError::ChangedOnDisk.message().as_str()));
+    assert!(harness.query_by_label("Unsaved changes").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// "Saving…" só aparece quando a gravação demora (mais de ~300 ms) e some sozinho quando ela termina.
 #[test]
 fn the_saving_status_shows_only_for_a_slow_write_and_goes_away() {
@@ -5511,7 +5537,7 @@ fn locking_drops_the_queued_special_writes() {
     harness.state_mut().toggle_favorite(&a);
     run_until_held(&mut harness);
     let copia = dir.join("copia.tkeys");
-    let write = crate::save::Write { body: crate::save::Body::Sealed(b"x".to_vec()), targets: vec![copia.clone()], verify: false };
+    let write = crate::save::Write { body: crate::save::Body::Sealed(b"x".to_vec()), targets: vec![copia.clone()], verify: false, guard: None };
     harness.state_mut().enqueue_special(write, crate::WriteWait::Carry { destino: copia.clone(), version: 1 });
     harness.state_mut().lock();
     assert!(harness.state().write_queue.is_empty(), "nenhuma ordem especial sobra na fila");
@@ -5559,7 +5585,8 @@ fn a_late_rekey_result_still_invalidates_the_quick_unlock_key() {
     let mut harness = harness(app);
     harness.run_steps(2);
     let hold = harness.state().writer.hold_next(1);
-    let write = crate::save::Write { body: crate::save::Body::Sealed(b"x".to_vec()), targets: vec![PathBuf::from(&path)], verify: false };
+    let write =
+        crate::save::Write { body: crate::save::Body::Sealed(b"x".to_vec()), targets: vec![PathBuf::from(&path)], verify: false, guard: None };
     harness.state_mut().enqueue_special(write, crate::WriteWait::Rekey);
     run_until_held(&mut harness);
     harness.state_mut().lock();
