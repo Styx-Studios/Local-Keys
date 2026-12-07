@@ -28,7 +28,7 @@ extra .github/actions/android-native/action.yml | builds the Rust core for Andro
 +              mesa-vulkan-drivers && ok=1 && break
              echo "apt: attempt $try failed - retrying in 20s (runner mirror blip)"
 
-@@ ci.yml | `cargo xtask assets` is left out until the app has an assets/ATTRIBUTION.md (its icons have no recorded provenance yet); the layers gate runs
+@@ ci.yml | `cargo xtask assets` is left out until the app has an assets/ATTRIBUTION.md (its icons have no recorded provenance yet), the layers gate runs; no GPU-bound UI tests, so tests run on Windows too (build.rs reads no REQUIRE_WINRES variable); --workspace also tests crates/core (default-members is the app only)
          run: cargo build --locked
 -      - name: Repository gates (assets, layers)
 -        run: |
