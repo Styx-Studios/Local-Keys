@@ -33,4 +33,3 @@ list what changed in each version.
 - Move the rest of the Android logic (generator, merge, TOTP, importers) to the Rust core.
 - Receive passkeys exported by other managers (the Credential Exchange protocol), which needs Local
   Keys to become a full passkey provider on Android.
-- Desktop and Android released together under the same version number.

@@ -59,13 +59,14 @@ changing anything:** the rules below are the summary, not the whole.
   `android/app/build.gradle.kts`); it needs Rust with the `*-linux-android` targets, `cargo install cargo-ndk` and the NDK.
   The Kotlin bindings and the `.so` files stay out of git. `cargo test` in that folder tests the bridge.
 - `android/` — Keys for Android (Kotlin + Compose; history of the former `LocalKeysAndroid` brought in with `git subtree`).
-  It belongs to Claude (`AGENTS.md` in dev-notes). CI in `.github/workflows/android-ci.yml`; release by the tag
-  **`android-vX.Y.Z`** (`android-release.yml`, APK signed with the secrets `KEYSTORE_B64` and `KEYSTORE_PROPERTIES_B64`,
-  published with `make_latest: false` so the desktop updater does not mistake it for its own release). This tag is the
-  one exception to "never create a tag by hand": `release.sh` covers only the desktop `vX.Y.Z`, so the Android release
-  is the `versionName`/`versionCode` bump in `android/app/build.gradle.kts` merged to `main` like any change, then the
-  `android-vX.Y.Z` tag (X.Y.Z = `versionName`) pushed by hand on that `main` commit after its CI is green. Local build:
-  `android/local.properties` with `sdk.dir=C:/Android` (outside git).
+  It belongs to Claude (`AGENTS.md` in dev-notes). CI in `.github/workflows/android-ci.yml`. It ships in every
+  release, on the desktop's tag `vX.Y.Z`: the `android` job of `release.yml` builds `LocalKeys-Android-vX.Y.Z.apk`,
+  signed with the secrets `KEYSTORE_B64` and `KEYSTORE_PROPERTIES_B64`, and fails the release when the tag is not the
+  `versionName`, the secrets are missing or the certificate is the debug one. `cargo xtask version set` writes
+  `versionName` (the same X.Y.Z) and raises `versionCode` by one in `android/app/build.gradle.kts`; never edit them by
+  hand. The in-app updater (`android/.../data/update/`) and Obtainium both take the APK from the newest `vX.Y.Z`
+  release; the `android-vX.Y.Z` tags (up to 0.16.0) are history and no new one is created. Local build:
+  `android/local.properties` with `sdk.dir=<the Android SDK>` (outside git).
 - `src/` — the app (`src/pickers.rs`: async native picker via rfd + pollster,
   XDG portal on Linux; also `src/i18n.rs`, `src/prefs.rs`, `src/theme.rs`, `src/shell.rs` and
   `i18n/locales/<code>/*.tsv`)
@@ -93,7 +94,7 @@ cargo xtask ci                             # the local gate: the same as CI (fmt
                                            # local-libs mirrors)
 cargo xtask assets                         # every image/icon/font file is attributed in assets/ATTRIBUTION.md; no Adobe assets
 cargo xtask layers                         # the crate layering rule (xtask/src/layers.rs)
-cargo xtask version set X.Y.Z              # bump (Cargo.toml + lock); release.sh runs it
+cargo xtask version set X.Y.Z              # bump (Cargo.toml, Android versionName/versionCode, lock); release.sh runs it
 cargo xtask check                          # checks that the versions are in sync
 ```
 

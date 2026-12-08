@@ -100,6 +100,22 @@ its hash with the file's line there (`sha256sum <file>` on Linux, `Get-FileHash 
 PowerShell). The in-app updater makes the same check and refuses a file that doesn't match.
 The Android `.apk` is signed with the app's release key.
 
+### Updating on Android
+
+Every release carries one APK, `LocalKeys-Android-vX.Y.Z.apk`, signed with the same key and with a
+higher version code than the one before, so it installs over the copy you have and keeps your
+settings. The vault is your own file and is never touched by an update. Two ways to get it:
+
+- **In the app:** Settings → Updates. Off until you turn it on; then the app asks GitHub at most once
+  a day, shows the new version and downloads and installs it only when you tap Update.
+- **[Obtainium](https://github.com/ImranR98/Obtainium):** add the app with the source URL
+  `https://github.com/Styx-Studios/Local-Keys`. No filter is needed: the APK is the only one in the
+  release, and the tag `vX.Y.Z` is the app's version.
+
+Use either or both; they install the same file. Versions up to 0.16.0 looked for updates under the
+old `android-vX.Y.Z` tags and do not see the newer releases: install the current APK once, by hand
+or with Obtainium, and the in-app update works from there on.
+
 ## Where it comes from
 
 Local Keys is our own app, written in Rust with an egui interface. The vault format has not changed
