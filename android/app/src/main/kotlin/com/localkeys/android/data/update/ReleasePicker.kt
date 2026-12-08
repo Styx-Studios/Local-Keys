@@ -116,6 +116,8 @@ object ReleasePicker {
         val tag = o.optString("tag_name", "")
         if (!tag.startsWith(TAG_PREFIX)) return null
         val version = tag.removePrefix(TAG_PREFIX)
+        // `vv1.2.3` não é `v1.2.3`: depois do prefixo vem o número.
+        if (version.firstOrNull()?.isDigit() != true) return null
         val parsed = AppVersion.parse(version) ?: return null
         if (parsed.pre.isNotEmpty()) return null
         val assets = o.optJSONArray("assets") ?: return null

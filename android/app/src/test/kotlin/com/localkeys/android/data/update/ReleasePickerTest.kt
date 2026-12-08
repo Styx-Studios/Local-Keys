@@ -33,6 +33,7 @@ class ReleasePickerTest {
         release("v0.5.0", listOf(asset("SHA256SUMS.txt"), asset("local-keys-0.5.0-x64.msi"), asset("local-keys-android-0.5.0.apk", digest = "sha256:$hex"))),
         release("vlixo", listOf(asset("x.apk"))),
         release("0.12.0", listOf(asset("x.apk"))),
+        release("vv0.13.0", listOf(asset("x.apk"))),
         release("v0.10.0", listOf(asset("evil.apk", url = "http://github.com/evil.apk"))),
         release("v0.11.0", listOf(asset("evil.apk", url = "https://example.com/evil.apk"))),
     ).joinToString(",") + "]"
