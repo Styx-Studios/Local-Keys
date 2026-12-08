@@ -48,12 +48,14 @@ data class AndroidRelease(
 }
 
 /**
- * Escolhe, da lista de releases do repositório (`GET /repos/{owner}/{repo}/releases`), a do Keys Android. O
- * repositório também publica o desktop (`vX.Y.Z`, a "latest"): só valem tags `android-vX.Y.Z` que não sejam
- * rascunho nem pré-release e que tragam um `.apk`. Pura (org.json), testada na JVM.
+ * Escolhe, da lista de releases do repositório (`GET /repos/{owner}/{repo}/releases`), a mais nova que traz o
+ * APK. Desktop e Android saem juntos na mesma tag `vX.Y.Z`, com o `.apk` como mais um asset; a versão é a da tag
+ * (igual ao `versionName`: `cargo xtask version set` escreve os dois). Só valem releases que não sejam rascunho
+ * nem pré-release e que tragam um `.apk`; as tags antigas `android-vX.Y.Z` (até a 0.16.0) não contam. Pura
+ * (org.json), testada na JVM.
  */
 object ReleasePicker {
-    const val TAG_PREFIX = "android-v"
+    const val TAG_PREFIX = "v"
 
     /** Todas as releases Android válidas, da mais nova para a mais velha. Lança [UpdateException] (PARSE). */
     fun candidates(json: String): List<AndroidRelease> {

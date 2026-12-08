@@ -20,26 +20,28 @@ class ReleasePickerTest {
         {"tag_name":"$tag","draft":$draft,"prerelease":$prerelease,"assets":[${assets.joinToString(",")}]}
     """.trimIndent()
 
-    /** Como a API devolve: a do desktop ("latest") misturada às do Android, fora de ordem. */
+    /** Como a API devolve: fora de ordem, com as antigas `android-v…` e uma release sem APK no meio. */
     private val sample = "[" + listOf(
-        release("v0.13.0", listOf(asset("local-keys-0.13.0-x64.msi"), asset("local-keys.apk"))),
-        release("android-v0.4.0", listOf(asset("local-keys-android-0.4.0.apk"))),
-        release("android-v0.9.0", listOf(asset("local-keys-android-0.9.0.apk")), draft = true),
-        release("android-v0.8.0", listOf(asset("local-keys-android-0.8.0.apk")), prerelease = true),
-        release("android-v0.7.0", listOf(asset("notas.txt"), asset("local-keys-android-0.7.0.aab"))),
-        release("android-v0.6.0-rc.1", listOf(asset("local-keys-android-0.6.0-rc.1.apk"))),
-        release("android-v0.4.1", listOf(asset("local-keys-android-0.4.1.apk", digest = "sha256:" + hex.uppercase()))),
-        release("android-v0.5.0", listOf(asset("SHA256SUMS"), asset("local-keys-android-0.5.0.apk", digest = "sha256:$hex"))),
-        release("android-vlixo", listOf(asset("x.apk"))),
-        release("android-v0.10.0", listOf(asset("evil.apk", url = "http://github.com/evil.apk"))),
-        release("android-v0.11.0", listOf(asset("evil.apk", url = "https://example.com/evil.apk"))),
+        release("android-v0.16.0", listOf(asset("LocalKeys-Android-v0.16.0.apk"))),
+        release("v0.17.1", listOf(asset("local-keys-0.17.1-x64.msi"))),
+        release("v0.4.0", listOf(asset("local-keys-0.4.0-x64.msi"), asset("local-keys-android-0.4.0.apk"))),
+        release("v0.9.0", listOf(asset("local-keys-android-0.9.0.apk")), draft = true),
+        release("v0.8.0", listOf(asset("local-keys-android-0.8.0.apk")), prerelease = true),
+        release("v0.7.0", listOf(asset("notas.txt"), asset("local-keys-android-0.7.0.aab"))),
+        release("v0.6.0-rc.1", listOf(asset("local-keys-android-0.6.0-rc.1.apk"))),
+        release("v0.4.1", listOf(asset("local-keys-android-0.4.1.apk", digest = "sha256:" + hex.uppercase()))),
+        release("v0.5.0", listOf(asset("SHA256SUMS.txt"), asset("local-keys-0.5.0-x64.msi"), asset("local-keys-android-0.5.0.apk", digest = "sha256:$hex"))),
+        release("vlixo", listOf(asset("x.apk"))),
+        release("0.12.0", listOf(asset("x.apk"))),
+        release("v0.10.0", listOf(asset("evil.apk", url = "http://github.com/evil.apk"))),
+        release("v0.11.0", listOf(asset("evil.apk", url = "https://example.com/evil.apk"))),
     ).joinToString(",") + "]"
 
     @Test
     fun escolhe_a_android_mais_nova_publicada_com_apk() {
         val newest = ReleasePicker.newest(sample)!!
         assertEquals("0.5.0", newest.version)
-        assertEquals("android-v0.5.0", newest.tag)
+        assertEquals("v0.5.0", newest.tag)
         assertEquals("local-keys-android-0.5.0.apk", newest.apkName)
         assertEquals("https://github.com/Anon5T4R/Local-Keys/releases/download/x/local-keys-android-0.5.0.apk", newest.apkUrl)
         assertEquals(12345L, newest.apkSize)
@@ -47,7 +49,7 @@ class ReleasePickerTest {
     }
 
     @Test
-    fun ignora_desktop_rascunho_pre_release_sem_apk_e_url_suspeita() {
+    fun ignora_tag_antiga_rascunho_pre_release_sem_apk_e_url_suspeita() {
         val versions = ReleasePicker.candidates(sample).map { it.version }
         assertEquals(listOf("0.5.0", "0.4.1", "0.4.0"), versions)
     }
@@ -62,9 +64,21 @@ class ReleasePickerTest {
     }
 
     @Test
-    fun lista_vazia_ou_so_desktop_nao_tem_atualizacao() {
+    fun lista_vazia_sem_apk_ou_so_com_tag_antiga_nao_tem_atualizacao() {
         assertNull(ReleasePicker.newest("[]"))
-        assertNull(ReleasePicker.newest("[" + release("v0.13.0", listOf(asset("a.apk"))) + "]"))
+        assertNull(ReleasePicker.newest("[" + release("v0.17.1", listOf(asset("local-keys-0.17.1-x64.msi"))) + "]"))
+        assertNull(ReleasePicker.newest("[" + release("android-v0.16.0", listOf(asset("a.apk"))) + "]"))
+    }
+
+    @Test
+    fun quem_esta_na_0_16_0_recebe_a_primeira_release_conjunta() {
+        val json = "[" + listOf(
+            release("v0.17.2", listOf(asset("local-keys-0.17.2-x64.msi"), asset("LocalKeys-Android-v0.17.2.apk"))),
+            release("v0.17.1", listOf(asset("local-keys-0.17.1-x64.msi"))),
+            release("android-v0.16.0", listOf(asset("LocalKeys-Android-v0.16.0.apk"))),
+        ).joinToString(",") + "]"
+        assertEquals("0.17.2", ReleasePicker.newerThan(json, "0.16.0")?.version)
+        assertNull(ReleasePicker.newerThan(json, "0.17.2"))
     }
 
     @Test
@@ -158,12 +172,12 @@ class ReleasePickerTest {
 
     @Test
     fun download_so_dos_dois_repos_do_keys() {
-        val download = "/releases/download/android-v0.8.0/local-keys-android-0.8.0.apk"
+        val download = "/releases/download/v0.8.0/local-keys-android-0.8.0.apk"
         listOf("Styx-Studios/Local-Keys", "Anon5T4R/Local-Keys").forEach { repo ->
             assertTrue(repo, ReleasePicker.isAllowedDownload("https://github.com/$repo$download"))
         }
         // O nome do arquivo codificado normalmente continua valendo.
-        assertTrue(ReleasePicker.isAllowedDownload("https://github.com/Styx-Studios/Local-Keys/releases/download/android-v0.8.0/Local%20Keys%200.8.0.apk"))
+        assertTrue(ReleasePicker.isAllowedDownload("https://github.com/Styx-Studios/Local-Keys/releases/download/v0.8.0/Local%20Keys%200.8.0.apk"))
         listOf(
             "http://github.com/Styx-Studios/Local-Keys$download",
             "https://github.com/Outro/Repo$download",
@@ -188,9 +202,9 @@ class ReleasePickerTest {
     @Test
     fun release_da_org_e_aceita_e_asset_de_outro_repo_e_ignorado() {
         val json = "[" + listOf(
-            release("android-v0.9.0", listOf(asset("a.apk", url = "https://github.com/Outro/Repo/releases/download/x/a.apk"))),
-            release("android-v0.9.1", listOf(asset("a.apk", url = "https://github.com/Styx-Studios/Local-Keys/releases/download/x/a.apk"))),
-            release("android-v0.9.2", listOf(asset("a.apk", url = "https://github.com/Styx-Studios/Local-Keys-evil/releases/download/x/a.apk"))),
+            release("v0.9.0", listOf(asset("a.apk", url = "https://github.com/Outro/Repo/releases/download/x/a.apk"))),
+            release("v0.9.1", listOf(asset("a.apk", url = "https://github.com/Styx-Studios/Local-Keys/releases/download/x/a.apk"))),
+            release("v0.9.2", listOf(asset("a.apk", url = "https://github.com/Styx-Studios/Local-Keys-evil/releases/download/x/a.apk"))),
         ).joinToString(",") + "]"
         assertEquals("0.9.1", ReleasePicker.newest(json)!!.version)
     }

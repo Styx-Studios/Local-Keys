@@ -7,11 +7,13 @@
 //! - `cargo xtask wix` - the MSI installer sources still build (local-libs wix-check; Windows only).
 //! - `cargo xtask fmt` - `fmt --check` for the workspace's own packages only (never the trees in `libs/`).
 //! - `cargo xtask version set X.Y.Z` (or `version X.Y.Z`, the old form) - atomic bump: the app's
-//!   Cargo.toml plus a Cargo.lock refresh.
-//! - `cargo xtask check` - checks the Cargo.toml version.
+//!   Cargo.toml, the Android app's `versionName`/`versionCode` (`android/app/build.gradle.kts`) and a
+//!   Cargo.lock refresh.
+//! - `cargo xtask check` - checks that the Cargo.toml version and the Android `versionName` are the same.
 //!
 //! Dependencies: `serde_json` only (reads `cargo metadata`).
 
+mod android_version;
 mod assets;
 mod layers;
 mod wix_check;
@@ -99,10 +101,20 @@ fn version(v: &str) {
     if v.split('.').count() != 3 || !v.chars().all(|c| c.is_ascii_digit() || c == '.') {
         die(&format!("versão inválida: {v} (esperado X.Y.Z)"));
     }
+    // The Android file is computed before anything is written: a bad Gradle file must not leave the
+    // desktop bumped and the Android app behind.
+    let gradle_path = android_version::GRADLE;
+    let gradle = fs::read_to_string(gradle_path).unwrap_or_else(|e| die(&format!("ler {gradle_path}: {e}")));
+    let gradle_new = android_version::replace(&gradle, v).unwrap_or_else(|e| die(&e));
     for (path, prefix) in version_slots() {
         set_version(&path, &prefix, v);
         println!("  {path} -> {v}");
     }
+    if gradle_new != gradle {
+        fs::write(gradle_path, &gradle_new).unwrap_or_else(|e| die(&format!("escrever {gradle_path}: {e}")));
+    }
+    let (_, code) = android_version::read(&gradle_new).unwrap_or_else(|e| die(&e));
+    println!("  {gradle_path} -> versionName {v}, versionCode {code}");
     // Refresh do lock (só o pacote local muda).
     let st = Command::new("cargo").args(["update", "--workspace"]).status().unwrap_or_else(|e| die(&format!("cargo update: {e}")));
     if !st.success() {
@@ -117,6 +129,9 @@ fn check() {
     for (path, prefix) in version_slots() {
         vers.push((path.clone(), read_version(&path, &prefix)));
     }
+    let gradle = fs::read_to_string(android_version::GRADLE).unwrap_or_else(|e| die(&format!("ler {}: {e}", android_version::GRADLE)));
+    let (android_name, _) = android_version::read(&gradle).unwrap_or_else(|e| die(&e));
+    vers.push((format!("{} (versionName)", android_version::GRADLE), android_name));
     let first = vers[0].1.clone();
     let mut ok = true;
     for (path, v) in &vers {
