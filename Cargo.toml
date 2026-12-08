@@ -31,7 +31,7 @@ rustls-rustcrypto = { path = "libs/rustls-rustcrypto" }
 
 [package]
 name = "local-keys"
-version = "0.17.1"
+version = "0.17.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish.workspace = true
