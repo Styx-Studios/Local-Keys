@@ -112,7 +112,12 @@ settings. The vault is your own file and is never touched by an update. Two ways
   `https://github.com/Styx-Studios/Local-Keys`. No filter is needed: the APK is the only one in the
   release, and the tag `vX.Y.Z` is the app's version.
 
-Use either or both; they install the same file. Versions up to 0.16.0 looked for updates under the
+Pick one of the two for each app. Both install the same file, but Android lets only the app that
+installed the current version update it without asking; if the in-app updater and Obtainium take
+turns, each one has to ask for confirmation every time, and Obtainium's background updates can stay
+pending until you open it and confirm.
+
+Versions up to 0.16.0 looked for updates under the
 old `android-vX.Y.Z` tags and do not see the newer releases: install the current APK once, by hand
 or with Obtainium, and the in-app update works from there on.
 
