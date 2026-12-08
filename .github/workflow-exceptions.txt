@@ -9,7 +9,6 @@ subst com.localapp.app => ai.storyteller.local-keys
 subst localapp => local-keys
 subst Local App => LocalKeys
 extra .github/workflows/android-ci.yml | the Android app (android/) has its own CI
-extra .github/workflows/android-release.yml | the Android app is released from its own tag (android-vX.Y.Z)
 extra .github/actions/android-native/action.yml | builds the Rust core for Android, shared by the Android workflows
 
 @@ ci.yml | small app: Check runs in 2-4 min
@@ -42,6 +41,13 @@ extra .github/actions/android-native/action.yml | builds the Rust core for Andro
 +        run: cargo test --locked --workspace
  
 
+@@ release.yml | describes the Android APK this release also ships
+ # Tag vX.Y.Z -> builds Windows (MSI + portable) and Linux (AppImage, deb, rpm, tar.gz),
+-# packages Arch from the tarball and publishes everything to the tag's GitHub Release.
++# packages Arch from the tarball, builds the signed Android APK (same version as the desktop:
++# `cargo xtask version set` writes both) and publishes everything to the tag's GitHub Release.
+ #
+
 @@ release.yml | no vendored fonts (assets/craft-fonts) in this app
        - uses: Swatinem/rust-cache@<ref>
 -      - name: Vendored fonts
@@ -60,3 +66,79 @@ extra .github/actions/android-native/action.yml | builds the Rust core for Andro
 -              libxkbcommon-dev ninja-build && ok=1 && break
 +            sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libxkbcommon-dev zsync && ok=1 && break
              echo "apt: attempt $try failed - retrying in 20s (runner mirror blip)"
+
+@@ release.yml | signed Android APK built and published with the desktop release
+ 
++  # The Android app ships in every release: the in-app updater and Obtainium both look for the APK
++  # in the newest release, so a release without it would leave Android behind.
++  android:
++    needs: guard
++    runs-on: ubuntu-24.04
++    timeout-minutes: 60
++    defaults:
++      run:
++        working-directory: android
++    steps:
++      - uses: actions/checkout@<ref>
++        with:
++          persist-credentials: false
++      # Rust + cargo-ndk: Gradle builds the core (crates/ffi) for each ABI before the APK.
++      - uses: ./.github/actions/android-native
++      - uses: actions/setup-java@<ref>
++        with:
++          distribution: temurin
++          java-version: 17
++      - uses: gradle/actions/setup-gradle@<ref>
++      # The updater compares the release tag with the installed versionName: they must be the same.
++      - name: versionName matches the tag
++        if: startsWith(github.ref, 'refs/tags/v')
++        run: |
++          set -euo pipefail
++          want="${GITHUB_REF_NAME#v}"
++          got=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
++          [ "$got" = "$want" ] || { echo "::error::versionName ($got) differs from the tag ($want)"; exit 1; }
++      # The key must be the one of every earlier release, or the APK does not install over them.
++      # storeFile is forced to the file recreated here (the stored one is a Windows path).
++      - name: Signing keystore
++        env:
++          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
++          KEYSTORE_PROPERTIES_B64: ${{ secrets.KEYSTORE_PROPERTIES_B64 }}
++        run: |
++          set -euo pipefail
++          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${KEYSTORE_PROPERTIES_B64:-}" ]; then
++            echo "::error::the KEYSTORE_B64 / KEYSTORE_PROPERTIES_B64 secrets are missing: no APK, no release"
++            exit 1
++          fi
++          printf '%s' "$KEYSTORE_B64" | base64 -d > release.jks
++          printf '%s' "$KEYSTORE_PROPERTIES_B64" | base64 -d | grep -v '^storeFile=' > keystore.properties
++          echo "storeFile=release.jks" >> keystore.properties
++      - name: Release APK (signed)
++        run: |
++          set -euo pipefail
++          chmod +x gradlew
++          ./gradlew assembleRelease --console=plain
++          rm -f release.jks keystore.properties
++          name="${GITHUB_REF_NAME//\//-}"
++          mkdir -p out
++          cp app/build/outputs/apk/release/app-release.apk "out/LocalKeys-Android-${name}.apk"
++          # The APK must carry our certificate, never the debug one.
++          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
++          certs=$("$signer" verify --print-certs out/*.apk)
++          echo "$certs" | grep "certificate DN"
++          if echo "$certs" | grep -q "CN=Android Debug"; then echo "::error::APK signed with the debug key"; exit 1; fi
++      - uses: actions/upload-artifact@<ref>
++        with:
++          name: android
++          path: android/out/*.apk
++          if-no-files-found: error
++
+   publish:
+-    needs: [windows, linux, arch]
++    needs: [windows, linux, arch, android]
+     runs-on: ubuntu-24.04
+
+@@ release.yml | publishes the Android APK too
+           tag="${GITHUB_REF_NAME}"
+-          files=(dist/windows/* dist/linux/* dist/arch/* dist/SHA256SUMS.txt)
++          files=(dist/windows/* dist/linux/* dist/arch/* dist/android/* dist/SHA256SUMS.txt)
+           if gh release view "$tag" > /dev/null 2>&1; then
