@@ -7,7 +7,7 @@ import java.security.MessageDigest
 object Sha256 {
     private val HEX64 = Regex("^[0-9a-f]{64}$")
 
-    /** "sha256:ABC…" → "abc…"; null se ausente, de outro algoritmo ou malformado (a verificação é pulada). */
+    /** "sha256:ABC…" → "abc…"; null se ausente, de outro algoritmo ou malformado (sem ele o APK não é instalado). */
     fun fromGithubDigest(digest: String?): String? {
         if (digest.isNullOrBlank()) return null
         val algo = digest.substringBefore(':', "")
@@ -31,7 +31,7 @@ object Sha256 {
         return hex(md.digest())
     }
 
-    /** O arquivo confere com o digest publicado? Sem digest publicado ([expected] null) não há o que conferir. */
+    /** O arquivo confere com o digest publicado? Sem digest publicado ([expected] null) nunca confere. */
     fun matches(actualHex: String, expected: String?): Boolean =
-        expected == null || MessageDigest.isEqual(actualHex.toByteArray(), expected.toByteArray())
+        expected != null && MessageDigest.isEqual(actualHex.toByteArray(), expected.toByteArray())
 }

@@ -28,7 +28,7 @@ class Sha256Test {
         assertEquals(abc, Sha256.of("abc".byteInputStream()))
         assertTrue(Sha256.matches(abc, abc))
         assertFalse(Sha256.matches(abc, "0".repeat(64)))
-        // Sem digest publicado não há o que conferir (o Android ainda exige a mesma assinatura).
-        assertTrue(Sha256.matches(abc, null))
+        // Sem digest publicado o arquivo nunca é aceito.
+        assertFalse(Sha256.matches(abc, null))
     }
 }

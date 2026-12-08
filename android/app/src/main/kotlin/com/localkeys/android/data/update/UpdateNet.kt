@@ -74,12 +74,14 @@ object UpdateNet {
 
     /**
      * Baixa o APK de [release] para [dest], com teto de [MAX_APK_BYTES], informando o progresso
-     * (`baixados, total`; total -1 se desconhecido). Confere o SHA-256 publicado quando existe; se não confere,
+     * (`baixados, total`; total -1 se desconhecido). Exige o SHA-256 publicado: sem ele não baixa; se o arquivo não confere,
      * apaga o arquivo e lança [UpdateFailure.DIGEST].
      */
     fun downloadApk(release: AndroidRelease, dest: File, onProgress: (Long, Long) -> Unit) {
         if (!ReleasePicker.isAllowedDownload(release.apkUrl)) throw UpdateException(UpdateFailure.PARSE)
         if (release.apkSize > MAX_APK_BYTES) throw UpdateException(UpdateFailure.TOO_LARGE)
+        // Sem SHA-256 publicado não há como conferir o arquivo: nem baixa.
+        if (release.sha256 == null) throw UpdateException(UpdateFailure.DIGEST)
         dest.parentFile?.mkdirs()
         val conn = open(release.apkUrl, accept = "application/octet-stream")
         val md = MessageDigest.getInstance("SHA-256")
