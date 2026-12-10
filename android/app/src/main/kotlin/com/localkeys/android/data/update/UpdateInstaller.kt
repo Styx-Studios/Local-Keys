@@ -111,11 +111,23 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> record(context, NOTICE_ABORTED, toast = false)
             else -> {
-                val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: context.getString(R.string.update_error_install)
-                record(context, "fail:$message", toast = true)
+                val systemMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                record(context, "fail:" + refusalText(context, InstallStatus.refusal(status), systemMessage), toast = true)
             }
+        }
+    }
+
+    /** A plain-language reason for the refusal; the system's own text only for reasons we do not know. */
+    private fun refusalText(context: Context, refusal: InstallRefusal, systemMessage: String?): String = when (refusal) {
+        InstallRefusal.BLOCKED -> context.getString(R.string.update_refused_blocked)
+        InstallRefusal.CONFLICT -> context.getString(R.string.update_refused_conflict)
+        InstallRefusal.INCOMPATIBLE -> context.getString(R.string.update_refused_incompatible)
+        InstallRefusal.INVALID -> context.getString(R.string.update_refused_invalid)
+        InstallRefusal.STORAGE -> context.getString(R.string.update_refused_storage)
+        InstallRefusal.TIMEOUT -> context.getString(R.string.update_refused_timeout)
+        InstallRefusal.OTHER -> {
+            val generic = context.getString(R.string.update_error_install)
+            if (systemMessage.isNullOrBlank()) generic else "$generic ($systemMessage)"
         }
     }
 

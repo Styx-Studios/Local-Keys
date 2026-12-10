@@ -492,6 +492,12 @@
     <string name="update_error_digest">the download does not match the checksum published on GitHub and was discarded</string>
     <string name="update_error_storage">could not save the download</string>
     <string name="update_error_install">the installation did not complete</string>
+    <string name="update_refused_blocked">this device blocked the installation (a device policy or a security app). Check those settings, or ask whoever manages the device</string>
+    <string name="update_refused_conflict">this update does not match the installed app: it was installed from another source or with another signature, or the installed version is newer. Uninstall Local Keys and install the newest version from the releases page on GitHub. Uninstalling removes the biometric unlock, the autofill choice and the settings; your .tkeys vault file stays</string>
+    <string name="update_refused_incompatible">this device is not compatible with the update</string>
+    <string name="update_refused_invalid">the downloaded file is not a valid package. Try again</string>
+    <string name="update_refused_storage">there is not enough space on the device to install it. Free up some space and try again</string>
+    <string name="update_refused_timeout">the installation took too long. Try again</string>
     <string name="update_banner">Local Keys %1$s is available</string>
     <string name="update_action">Update</string>
     <string name="update_action_version">Update to %1$s</string>

@@ -491,6 +491,12 @@
     <string name="update_error_digest">o download não confere com o checksum publicado no GitHub e foi descartado</string>
     <string name="update_error_storage">não foi possível salvar o download</string>
     <string name="update_error_install">a instalação não foi concluída</string>
+    <string name="update_refused_blocked">o aparelho bloqueou a instalação (uma política do aparelho ou um app de segurança). Confira essas configurações ou fale com quem administra o aparelho</string>
+    <string name="update_refused_conflict">esta atualização não bate com o app instalado: ele veio de outra fonte ou com outra assinatura, ou a versão instalada é mais nova. Desinstale o Local Keys e instale a versão mais nova pela página de releases no GitHub. Ao desinstalar, o desbloqueio por biometria, a escolha como preenchimento automático e as configurações se perdem; o seu cofre .tkeys fica</string>
+    <string name="update_refused_incompatible">este aparelho não é compatível com a atualização</string>
+    <string name="update_refused_invalid">o arquivo baixado não é um pacote válido. Tente de novo</string>
+    <string name="update_refused_storage">falta espaço no aparelho para instalar. Libere espaço e tente de novo</string>
+    <string name="update_refused_timeout">a instalação demorou demais. Tente de novo</string>
     <string name="update_banner">O Local Keys %1$s está disponível</string>
     <string name="update_action">Atualizar</string>
     <string name="update_action_version">Atualizar para %1$s</string>
