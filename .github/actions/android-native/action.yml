@@ -6,7 +6,7 @@ description: >
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-11-15)
       with:
         toolchain: stable
         targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
@@ -17,7 +17,7 @@ runs:
       run: cargo install cargo-ndk --locked --version 4.1.2
 
     # O Gradle compila em android/app/build/cargo (CARGO_TARGET_DIR): o cache guarda só as dependências.
-    - uses: actions/cache@v5
+    - uses: actions/cache@v6
       with:
         path: |
           ~/.cargo/registry/index
