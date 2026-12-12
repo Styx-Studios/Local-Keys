@@ -18,7 +18,8 @@ tipo novo. Os casos de teste comuns aos dois lados estão em `testdata/sync-merg
    senhas e chaves desconhecidas vêm dele. Nada é misturado campo a campo.
 7. **Pastas**: união por `id`. Pasta dos dois lados → fica a do atual (nome e chaves). As pastas não têm
    `updatedAt`.
-8. **Nível do cofre** (`version` e chaves desconhecidas fora de `folders`/`items`) → os do atual.
+8. **Nível do cofre** (`version` e chaves desconhecidas fora de `folders`/`items`) → os do atual, salvo a geração
+   `rev` (abaixo): o resultado fica com a maior das duas.
 9. **Ordem**: itens do atual na ordem dele (com o vencedor no lugar), depois os que só existiam na outra cópia,
    na ordem dela; idem para pastas. A comparação dos testes é por `id` e não depende da ordem.
 10. O resultado é gravado **nas duas cópias**; as duas passam a ser iguais.
@@ -39,9 +40,18 @@ do fechar, do trancar e o que precede a troca da senha mestra.
   pasta, apagar anexo não se perdem), salvo a versão do disco com `updatedAt` menor que a da memória, que vai para
   a regra de tempo como conflito; mudou dos dois lados: a regra de tempo acima (pastas, sem
   tempo: a da memória) e conta como conflito; mudou de um lado e foi apagado do outro: fica o que mudou (conflito).
-- **Disco que não descende da base:** se algum item do disco tem `updatedAt` menor que o mesmo item na base (um
-  cliente de sincronização pôs de volta uma cópia mais velha), a junção usa a regra de duas vias inteira acima, sem
-  aplicar exclusão nenhuma vinda do disco, e o aviso diz que o disco era uma cópia mais velha.
+- **Geração `rev`.** Número inteiro na raiz do cofre (`{"version": 1, "rev": 12, "folders": [...], "items": [...]}`),
+  opcional. Toda gravação do desktop (o save, a sincronização, a cópia) grava a maior geração conhecida (a da base e
+  a do próprio cofre gravado) mais um; a sincronização manual fica com a maior das duas cópias antes disso, e a junção
+  com o disco com a maior vista. A troca de senha regrava o arquivo como estava (a geração não muda). O Android ainda
+  não incrementa: ele preserva as chaves da raiz que não conhece (`Extra.unknownKeys` em `Vault.kt`), então grava a
+  geração que leu. Versões antigas do desktop também a preservam (o JSON bruto atravessa intacto) sem incrementar.
+- **Disco que não descende da base:** com `rev` dos dois lados, o do disco menor que o da base é uma cópia mais velha
+  (um cliente de sincronização pôs de volta a cópia de antes), mesmo que só lhe faltem os itens adicionados aqui;
+  igual ou maior descende, sem olhar relógio (o relógio de um aparelho pode estar atrasado). Sem `rev` (arquivo de
+  antes do campo), a heurística: algum item do disco com `updatedAt` menor que o mesmo item na base marca cópia mais
+  velha. Na cópia mais velha a junção usa a regra de duas vias inteira acima, menos o que foi apagado aqui depois da
+  base e não foi editado lá desde então (esse continua apagado), e o aviso diz que o disco era uma cópia mais velha.
 - **Sem base** (nenhuma leitura conhecida nesta sessão): não há junção, a gravação é recusada como antes.
 - **Recusa:** a versão do disco que não abre com a chave, que traz outro salt ou outros parâmetros do Argon2 no
   cabeçalho, ou que não é cofre não é juntada; nada é gravado e a janela diz o motivo e a saída. Depois de três
@@ -70,11 +80,16 @@ outra cópia: `toOther` (itens que só existiam aqui ou aqui eram mais novos, in
 - **Mudanças sem hora** (favoritar, apagar uma pasta e desvincular os itens, restaurar um anexo, apagar um
   anexo de vez) não mexem em `updatedAt`. Se só uma cópia mudou assim, os tempos empatam e fica o atual
   (conflito). Renomear pasta: fica o nome do atual.
-- **Cópia mais velha no disco, na junção automática do save.** A cópia mais velha só é reconhecida por um item
-  editado antes (`updatedAt` menor). Uma cópia mais velha que difere só por não ter os itens adicionados desde, ou
-  só por lixeira, favorito e outras mudanças sem hora, não se distingue de uma cópia que apagou ou mudou isso de
-  verdade: os itens adicionados aqui desde então saem, e o que só mudou sem hora volta ao estado dela. Nos dois
-  lados vale a cópia de segurança `.bak`, que guarda a versão anterior do arquivo.
+- **Cópia mais velha no disco, na junção automática do save.**
+  - Como o Android não incrementa a `rev`, uma edição dele feita sobre uma cópia que o desktop já tinha passado à
+    frente é lida como cópia mais velha: a junção não aplica exclusões vindas dele (o que ele apagou volta), mas as
+    edições com hora entram pela regra de tempo.
+  - Arquivo sem `rev` (de antes do campo, ou regravado por um programa que não preserva a raiz): a cópia mais velha
+    só é reconhecida por um item editado antes. Uma que difere só por não ter os itens adicionados desde, ou só por
+    lixeira, favorito e outras mudanças sem hora, não se distingue de uma cópia que apagou ou mudou isso de verdade.
+  - Duas cópias com a mesma `rev` escritas por caminhos diferentes (dois aparelhos que não incrementam) são
+    tratadas como descendentes uma da outra.
+  - Em todos os casos vale a cópia de segurança `.bak`, que guarda a versão anterior do arquivo.
 - **Item sem `id` (JSON corrompido).** Cópias reais nunca têm um, mas se tiver: o desktop **mantém** o do cofre
   atual (conservador) e o Android o **descarta** do resultado.
 

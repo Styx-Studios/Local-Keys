@@ -6236,3 +6236,35 @@ fn a_join_drops_a_confirmed_sync_still_in_the_queue() {
     assert_eq!(item_named(&disk, "account.matrix.org").expect("item")["favorite"], serde_json::Value::Bool(true));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every save of the vault carries a higher generation (`rev` at the root), the base of telling an older copy.
+#[test]
+fn every_save_raises_the_generation() {
+    let (mut app, dir) = saved("generation");
+    let first = vault_on_disk(&app)["rev"].as_u64().expect("rev");
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    assert!(app.flush_saves());
+    assert_eq!(vault_on_disk(&app)["rev"].as_u64(), Some(first + 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sync client puts back the file as it was before an item was added here: the next save does not delete
+/// that item, and the window says the file on disk was an older copy.
+#[test]
+fn an_older_copy_put_back_does_not_delete_what_was_added_here() {
+    let (mut app, dir) = saved("older-copy-put-back");
+    let older = std::fs::read(&app.path).expect("read");
+    let mut next = app.raw.clone().expect("cofre");
+    crate::vault::add_login(&mut next, crate::vault::LoginForm { name: "added here", username: "", password: "p", totp: "", url: "", notes: "" });
+    assert!(app.persist(next));
+    assert!(app.flush_saves());
+    std::fs::write(&app.path, &older).expect("put the older copy back");
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    assert!(app.flush_saves(), "{:?}", app.save_err);
+    assert!(item_named(&vault_on_disk(&app), "added here").is_some(), "the older copy deleted the item added here");
+    let toast = app.toast.as_ref().map(|(message, _)| message.clone()).unwrap_or_default();
+    assert!(toast.contains("older copy"), "{toast}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

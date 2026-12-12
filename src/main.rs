@@ -2103,6 +2103,13 @@ impl KeysApp {
                 return;
             };
             write.guard = self.guard_for(tag);
+            // A write of this session's vault carries the next generation (`rev`): one more than the base's,
+            // the latest known when it leaves the queue. A leftover of a locked vault goes as it was.
+            if write.guard.is_some()
+                && let save::Body::Vault { raw, .. } = &mut write.body
+            {
+                disk_merge::stamp_rev(raw, self.disk_base.as_ref());
+            }
             let ctx = self.app_ctx.clone();
             match self.writer.start(write, tag, ctx) {
                 Ok(()) => self.inflight_write = Some(tag),
@@ -2334,6 +2341,11 @@ impl KeysApp {
 
     /// One synchronous save of the vault in memory, guarded like the background one.
     fn write_now_once(&mut self) -> Result<(), save::WriteError> {
+        // The generation goes into the memory itself (no copy of a large vault on this thread); a failed write
+        // only skips a number.
+        if let Some(raw) = self.raw.as_mut() {
+            disk_merge::stamp_rev(raw, self.disk_base.as_ref());
+        }
         let (Some(session), Some(raw)) = (self.session.as_ref(), self.raw.as_ref()) else {
             return Ok(());
         };

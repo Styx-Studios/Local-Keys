@@ -75,8 +75,8 @@ What is planned or missing is in the [roadmap](ROADMAP.md).
   by a sync client), the save merges it with your changes, keeps the version it found as the backup and
   says what came in. The merge knows what both sides started from, so what you delete, restore or move here
   is not undone by the other copy's unchanged entries; an entry changed on both sides follows the newer one.
-  When the file on disk is recognisably an older copy (an entry edited earlier than here), nothing is deleted
-  from yours. The limits are in [docs/sync-merge.md](docs/sync-merge.md). When the file does not open with the vault's
+  Each save stores a generation number in the vault, so when a sync client puts back an older copy of the file
+  the save recognises it and deletes nothing from yours. The limits are in [docs/sync-merge.md](docs/sync-merge.md). When the file does not open with the vault's
   password or is not a vault, nothing is written: your changes stay in the window, unsaved, with the reason,
   and you can save a copy elsewhere and merge the other file in.
 - **Copying a password** marks it so Windows keeps it out of the clipboard history (Win+V) and cloud
