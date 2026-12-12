@@ -462,9 +462,12 @@ fn disk_merged_text(summary: &disk_merge::DiskSummary) -> String {
     if summary.conflicts > 0 {
         parts.push(tr_n(
             summary.conflicts,
-            "{n} conflict: changed on both sides, the newer one was kept",
-            "{n} conflicts: changed on both sides, the newer one was kept",
+            "{n} conflict: changed on both sides; one version was kept",
+            "{n} conflicts: changed on both sides; one version was kept",
         ));
+    }
+    if summary.older_copy {
+        parts.push(tr("the file on disk was an older copy, so nothing was deleted from this one").to_string());
     }
     format!("{}: {}", tr(save::DISK_MERGED), parts.join(", "))
 }
@@ -2388,7 +2391,21 @@ impl KeysApp {
         self.raw = Some(joined.vault);
         self.state_version = self.state_version.wrapping_add(1);
         self.disk_merged_unsaid.get_or_insert_with(disk_merge::DiskSummary::default).add(joined.summary);
-        if self.sync_plan.take().is_some() || self.merge_plan.take().is_some() {
+        // Summaries computed from the memory before the join, and a confirmed sync still waiting in the queue,
+        // would write the old memory over what came from the disk: all dropped (none of them has written yet).
+        let sync_dropped = self.sync_plan.take().is_some();
+        let merge_dropped = self.merge_plan.take().is_some();
+        let mut queued_sync = false;
+        if matches!(self.write_wait, Some(WriteWait::Sync)) {
+            let epoch = self.session_epoch;
+            let before = self.write_queue.len();
+            self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Special { epoch: queued } if *queued == epoch));
+            queued_sync = self.write_queue.len() != before;
+            if queued_sync {
+                self.write_wait = None;
+            }
+        }
+        if sync_dropped || merge_dropped || queued_sync {
             self.sync_open = false;
             self.merge_path.clear();
             self.err = Some(tr("the vault changed while the summary was open; start again").into());
@@ -3471,13 +3488,12 @@ impl KeysApp {
         self.job_label = None;
         match result {
             JobResult::Unlocked(Ok(unlocked)) => {
-                let Unlocked { path, raw, session, quick, file_bytes, known } = unlocked;
+                let Unlocked { path, raw, session, quick, file_bytes, known, base } = unlocked;
                 self.vault_bytes = file_bytes;
                 if quick {
                     self.store_quick_key(&session);
                 }
                 self.path = path.clone();
-                let base = disk_merge::Base::of(&raw);
                 self.adopt(session, raw);
                 self.disk_known = Some(known);
                 self.disk_base = Some(base);

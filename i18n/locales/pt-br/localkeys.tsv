@@ -334,7 +334,8 @@ filter	All	Todos
 @plural	{n} item deleted by the other copy|{n} items deleted by the other copy	{n} item apagado pela outra cópia|{n} itens apagados pela outra cópia
 @plural	{n} item restored by the other copy|{n} items restored by the other copy	{n} item restaurado pela outra cópia|{n} itens restaurados pela outra cópia
 @plural	{n} folder change from the file on disk|{n} folder changes from the file on disk	{n} mudança de pasta do arquivo no disco|{n} mudanças de pasta do arquivo no disco
-@plural	{n} conflict: changed on both sides, the newer one was kept|{n} conflicts: changed on both sides, the newer one was kept	{n} conflito: mudou dos dois lados, ficou o mais novo|{n} conflitos: mudaram dos dois lados, ficou o mais novo
+@plural	{n} conflict: changed on both sides; one version was kept|{n} conflicts: changed on both sides; one version was kept	{n} conflito: mudou dos dois lados; uma das versões ficou|{n} conflitos: mudaram dos dois lados; uma das versões ficou
+	the file on disk was an older copy, so nothing was deleted from this one	o arquivo no disco era uma cópia mais velha, então nada foi apagado desta
 	the vault file changed on disk and was not overwritten	o arquivo do cofre mudou no disco e não foi sobrescrito
 	your changes are still here: use “Save a copy to a synced folder…” to keep them in another file, then “Merge another vault…” to bring in the version on disk	suas mudanças continuam aqui: use “Salvar cópia em pasta sincronizada…” para guardá-las em outro arquivo e depois “Juntar outro cofre…” para trazer a versão do disco
 	it kept changing while it was being saved	ele continuou mudando enquanto era salvo

@@ -6197,3 +6197,42 @@ fn a_new_edit_starts_the_join_count_again() {
     assert!(item_named(&vault_on_disk(&app), "added on the phone").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A sync already confirmed and waiting in the queue behind a save that finds the file changed on disk: the join
+/// drops it before it writes, so neither the other copy nor the vault gets the memory from before the join.
+#[test]
+fn a_join_drops_a_confirmed_sync_still_in_the_queue() {
+    let (app, dir) = saved("join-drops-queued-sync");
+    let other = dir.join("other.tkeys");
+    std::fs::copy(&app.path, &other).expect("the other copy");
+    let other_before = std::fs::read(&other).expect("read");
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().toggle_favorite(&a);
+    run_until_held(&mut harness);
+    {
+        let state = harness.state_mut();
+        state.sync_plan = Some(crate::SyncPlan {
+            other_path: other.display().to_string(),
+            merged: state.raw.clone().expect("cofre"),
+            summary: crate::merge::MergeSummary::default(),
+            version: state.state_version,
+        });
+        state.sync_open = true;
+        state.sync_apply();
+        assert!(matches!(state.write_wait, Some(crate::WriteWait::Sync)), "the sync waits in the queue");
+    }
+    save_from_another_copy(harness.state(), phone_edits);
+    hold.release();
+    wait_writes_in(&mut harness);
+    let state = harness.state();
+    assert_eq!(std::fs::read(&other).expect("read"), other_before, "the stale sync wrote the other copy");
+    assert!(state.write_wait.is_none());
+    assert!(state.sync_plan.is_none() && !state.sync_open);
+    let disk = vault_on_disk(state);
+    assert!(item_named(&disk, "added on the phone").is_some(), "the disk's change was lost");
+    assert_eq!(item_named(&disk, "account.matrix.org").expect("item")["favorite"], serde_json::Value::Bool(true));
+    let _ = std::fs::remove_dir_all(&dir);
+}

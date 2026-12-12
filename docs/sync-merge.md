@@ -29,20 +29,27 @@ save abre a versão do disco com a chave da sessão e a junta com a memória **e
 (`crates/core/src/disk_merge.rs`), grava o resultado e guarda a versão encontrada como `.bak`. Vale também para o save
 do fechar, do trancar e o que precede a troca da senha mestra.
 
-- **Base:** para cada item e pasta, o SHA-256 do JSON canônico (chaves em ordem), por `id`. Fica só na memória da
+- **Base:** para cada item e pasta, o `updatedAt`, o tempo efetivo e o SHA-256 do JSON canônico, por `id`
+  (`crates/core/src/fingerprint.rs`: chaves em ordem, e membro `null`, `""`, `[]`, `false` ou `0` conta como
+  chave ausente, para que um item regravado pelo Android com os padrões dele não pareça mudado). Fica só na memória da
   sessão (não é segredo, não vai para disco) e é refeita ao abrir o cofre e a cada gravação que dá certo (a do save,
   a da sincronização e a da cópia); depois de uma junção, a base passa a ser a versão encontrada no disco.
 - **Regras:** apagado de um lado e intocado do outro continua apagado; ausente da base e presente de um lado entra;
-  igual à base de um lado e diferente do outro: ganha o lado que mudou, sem olhar o tempo (favoritar, restaurar,
-  renomear ou apagar pasta, apagar anexo não se perdem); mudou dos dois lados: a regra de tempo acima (pastas, sem
+  igual à base de um lado e diferente do outro: ganha o lado que mudou (favoritar, restaurar, renomear ou apagar
+  pasta, apagar anexo não se perdem), salvo a versão do disco com `updatedAt` menor que a da memória, que vai para
+  a regra de tempo como conflito; mudou dos dois lados: a regra de tempo acima (pastas, sem
   tempo: a da memória) e conta como conflito; mudou de um lado e foi apagado do outro: fica o que mudou (conflito).
+- **Disco que não descende da base:** se algum item do disco tem `updatedAt` menor que o mesmo item na base (um
+  cliente de sincronização pôs de volta uma cópia mais velha), a junção usa a regra de duas vias inteira acima, sem
+  aplicar exclusão nenhuma vinda do disco, e o aviso diz que o disco era uma cópia mais velha.
 - **Sem base** (nenhuma leitura conhecida nesta sessão): não há junção, a gravação é recusada como antes.
 - **Recusa:** a versão do disco que não abre com a chave, que traz outro salt ou outros parâmetros do Argon2 no
   cabeçalho, ou que não é cofre não é juntada; nada é gravado e a janela diz o motivo e a saída. Depois de três
   junções seguidas sem uma gravação dar certo (o arquivo não para de mudar) também; edição nova ou Salvar zera a
   contagem.
-- Um resumo de "Sincronizar com outra cópia" ou "Juntar outro cofre" aberto durante a junção é descartado, e um
-  resumo calculado antes de o cofre mudar não é aplicado.
+- Um resumo de "Sincronizar com outra cópia" ou "Juntar outro cofre" aberto durante a junção é descartado, uma
+  sincronização já confirmada que ainda espera na fila de gravação também, e um resumo calculado antes de o cofre
+  mudar não é aplicado.
 
 A "Sincronizar com outra cópia" manual continua em duas vias: entre dois arquivos escolhidos pela pessoa não há base.
 
@@ -63,6 +70,11 @@ outra cópia: `toOther` (itens que só existiam aqui ou aqui eram mais novos, in
 - **Mudanças sem hora** (favoritar, apagar uma pasta e desvincular os itens, restaurar um anexo, apagar um
   anexo de vez) não mexem em `updatedAt`. Se só uma cópia mudou assim, os tempos empatam e fica o atual
   (conflito). Renomear pasta: fica o nome do atual.
+- **Cópia mais velha no disco, na junção automática do save.** A cópia mais velha só é reconhecida por um item
+  editado antes (`updatedAt` menor). Uma cópia mais velha que difere só por não ter os itens adicionados desde, ou
+  só por lixeira, favorito e outras mudanças sem hora, não se distingue de uma cópia que apagou ou mudou isso de
+  verdade: os itens adicionados aqui desde então saem, e o que só mudou sem hora volta ao estado dela. Nos dois
+  lados vale a cópia de segurança `.bak`, que guarda a versão anterior do arquivo.
 - **Item sem `id` (JSON corrompido).** Cópias reais nunca têm um, mas se tiver: o desktop **mantém** o do cofre
   atual (conservador) e o Android o **descarta** do resultado.
 

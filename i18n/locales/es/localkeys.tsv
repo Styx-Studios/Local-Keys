@@ -334,7 +334,8 @@ filter	All	Todos
 @plural	{n} item deleted by the other copy|{n} items deleted by the other copy	{n} elemento borrado por la otra copia|{n} elementos borrados por la otra copia
 @plural	{n} item restored by the other copy|{n} items restored by the other copy	{n} elemento restaurado por la otra copia|{n} elementos restaurados por la otra copia
 @plural	{n} folder change from the file on disk|{n} folder changes from the file on disk	{n} cambio de carpeta del archivo en el disco|{n} cambios de carpeta del archivo en el disco
-@plural	{n} conflict: changed on both sides, the newer one was kept|{n} conflicts: changed on both sides, the newer one was kept	{n} conflicto: cambió en los dos lados, se quedó el más reciente|{n} conflictos: cambiaron en los dos lados, se quedó el más reciente
+@plural	{n} conflict: changed on both sides; one version was kept|{n} conflicts: changed on both sides; one version was kept	{n} conflicto: cambió en los dos lados; se quedó una de las versiones|{n} conflictos: cambiaron en los dos lados; se quedó una de las versiones
+	the file on disk was an older copy, so nothing was deleted from this one	el archivo en el disco era una copia más antigua, así que no se borró nada de esta
 	the vault file changed on disk and was not overwritten	el archivo de la bóveda cambió en el disco y no se sobrescribió
 	your changes are still here: use “Save a copy to a synced folder…” to keep them in another file, then “Merge another vault…” to bring in the version on disk	tus cambios siguen aquí: usa “Guardar una copia en una carpeta sincronizada…” para conservarlos en otro archivo y luego “Juntar otra bóveda…” para traer la versión del disco
 	it kept changing while it was being saved	siguió cambiando mientras se guardaba
