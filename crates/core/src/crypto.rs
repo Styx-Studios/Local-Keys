@@ -174,6 +174,12 @@ impl SessionKey {
 
     /// Cópia SÓ de escrita da sessão, para a gravação fora da thread da interface (o save do cofre grande).
     /// Tem a chave derivada e o salt/params, nunca a senha, e se apaga ao sair de escopo (`Zeroizing`).
+    /// Whether `other` (the key a file opened with) carries this session's salt and Argon2 parameters: a file
+    /// that opens with the same key but names other settings is not this session's vault file.
+    pub fn same_key_settings(&self, other: &SessionKey) -> bool {
+        self.salt == other.salt && self.params == other.params
+    }
+
     pub fn save_key(&self) -> SaveKey {
         SaveKey { key: Zeroizing::new(*self.key), salt: self.salt, params: self.params }
     }
@@ -234,6 +240,13 @@ pub fn open_with_key(raw_key: &[u8; KEY_LEN], file: &[u8]) -> Result<(Zeroizing<
     let cipher = XChaCha20Poly1305::new(Key::from_slice(raw_key));
     let plaintext = cipher.decrypt(XNonce::from_slice(&nonce), Payload { msg: ciphertext, aad: header }).map_err(|_| CryptoError::Decrypt)?;
     Ok((Zeroizing::new(plaintext), SessionKey { key: Zeroizing::new(*raw_key), salt, params }))
+}
+
+/// Seals `plaintext` with `key` under another salt and parameters than the session's (tests of a file that
+/// opens with the key but names other key settings).
+#[cfg(test)]
+pub(crate) fn seal_with_settings(key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN], params: KdfParams, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    seal_bytes(key, salt, params, plaintext)
 }
 
 /// Passo comum de cifragem: sorteia nonce, monta o header (que vira AAD) e roda

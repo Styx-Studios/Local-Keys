@@ -111,6 +111,12 @@ fn clip_chars(text: &str, max: usize) -> &str {
     }
 }
 
+/// The decrypted JSON looks like a vault: an object whose `items` and `folders`, when present, are lists. Any
+/// other JSON that decrypted would join as an empty vault (and the other copy would be rewritten with it).
+pub fn vault_shaped(value: &Value) -> bool {
+    value.is_object() && value.get("items").is_none_or(Value::is_array) && value.get("folders").is_none_or(Value::is_array)
+}
+
 /// Visão de lista do vault (lixeira — `deletedAt` — fica fora, como no oficial).
 pub fn items_view(raw: &Value) -> Vec<ItemView> {
     raw.get("items")
