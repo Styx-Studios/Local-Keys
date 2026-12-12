@@ -324,12 +324,21 @@ filter	All	Todos
 	Lock without saving	Trancar sem salvar
 	the vault could not be saved	não deu para salvar o cofre
 	the vault file changed on disk (another program or another copy wrote it), so it was not overwritten; your changes are still here: save a copy to another file, or lock without saving and open the vault again	o arquivo do cofre mudou no disco (outro programa ou outra cópia o gravou), então não foi sobrescrito; suas mudanças continuam aqui: salve uma cópia em outro arquivo, ou tranque sem salvar e abra o cofre de novo
-	the vault file had changed on disk (another copy or another program wrote it); your changes were merged with it and saved	o arquivo do cofre tinha mudado no disco (outra cópia ou outro programa o gravou); suas mudanças foram juntadas a ele e salvas
+	the vault file had changed on disk (another copy or another program wrote it); it was merged with your changes and saved	o arquivo do cofre tinha mudado no disco (outra cópia ou outro programa o gravou); ele foi juntado às suas mudanças e salvo
+	the file on disk does not open with this vault's key: a different password, or the file is damaged or incomplete; try saving again	o arquivo no disco não abre com a chave deste cofre: outra senha, ou o arquivo está danificado ou incompleto; tente salvar de novo
+	the file on disk was sealed with other key settings (salt or Argon2 parameters)	o arquivo no disco foi selado com outras configurações de chave (salt ou parâmetros do Argon2)
+	the vault changed while the summary was open; start again	o cofre mudou enquanto o resumo estava aberto; comece de novo
+	your changes are still here: wait for the other copy to finish writing and press Save again, or use “Save a copy to a synced folder…” and then “Sync with another copy…” with the file on disk	suas mudanças continuam aqui: espere a outra cópia terminar de gravar e clique em Salvar de novo, ou use “Salvar cópia em pasta sincronizada…” e depois “Sincronizar com outra cópia…” com o arquivo do disco
+@plural	{n} item added from the file on disk|{n} items added from the file on disk	{n} item adicionado do arquivo no disco|{n} itens adicionados do arquivo no disco
+@plural	{n} item updated from the file on disk|{n} items updated from the file on disk	{n} item atualizado do arquivo no disco|{n} itens atualizados do arquivo no disco
+@plural	{n} item deleted by the other copy|{n} items deleted by the other copy	{n} item apagado pela outra cópia|{n} itens apagados pela outra cópia
+@plural	{n} item restored by the other copy|{n} items restored by the other copy	{n} item restaurado pela outra cópia|{n} itens restaurados pela outra cópia
+@plural	{n} folder change from the file on disk|{n} folder changes from the file on disk	{n} mudança de pasta do arquivo no disco|{n} mudanças de pasta do arquivo no disco
+@plural	{n} conflict: changed on both sides, the newer one was kept|{n} conflicts: changed on both sides, the newer one was kept	{n} conflito: mudou dos dois lados, ficou o mais novo|{n} conflitos: mudaram dos dois lados, ficou o mais novo
 	the vault file changed on disk and was not overwritten	o arquivo do cofre mudou no disco e não foi sobrescrito
 	your changes are still here: use “Save a copy to a synced folder…” to keep them in another file, then “Merge another vault…” to bring in the version on disk	suas mudanças continuam aqui: use “Salvar cópia em pasta sincronizada…” para guardá-las em outro arquivo e depois “Juntar outro cofre…” para trazer a versão do disco
 	it kept changing while it was being saved	ele continuou mudando enquanto era salvo
 	the file on disk could not be read	não deu para ler o arquivo no disco
 	the file on disk is not a .tkeys vault	o arquivo no disco não é um cofre .tkeys
 	the file on disk uses a newer format version	o arquivo no disco usa uma versão de formato mais nova
-	the file on disk does not open with this vault's password (was it changed on another copy?)	o arquivo no disco não abre com a senha deste cofre (ela foi trocada em outra cópia?)
 	the file on disk is not a valid vault	o arquivo no disco não é um cofre válido

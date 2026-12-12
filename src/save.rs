@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 
+use localkeys_core::disk_merge::Base;
 use localkeys_core::vault_file::{self, Known, SaveError};
 use localkeys_core::{crypto::SaveKey, vault};
 
@@ -93,15 +94,19 @@ impl WriteError {
 pub const CHANGED_ON_DISK: &str = "the vault file changed on disk (another program or another copy wrote it), so it was not overwritten; your changes are still here: save a copy to another file, or lock without saving and open the vault again";
 
 /// What the window says when the save found the vault changed on disk and joined that version with the
-/// changes made here (`disk_merge`), then saved the result.
+/// changes made here (`disk_merge`), then saved the result; the counts of what came in follow.
 pub const DISK_MERGED: &str =
-    "the vault file had changed on disk (another copy or another program wrote it); your changes were merged with it and saved";
+    "the vault file had changed on disk (another copy or another program wrote it); it was merged with your changes and saved";
 
 /// The start of the refusal when the version on disk could not be joined (the reason follows).
 pub const DISK_NOT_MERGED: &str = "the vault file changed on disk and was not overwritten";
 
 /// The end of that refusal: the changes are still in memory, and the way to keep both versions.
 pub const DISK_WAY_OUT: &str = "your changes are still here: use “Save a copy to a synced folder…” to keep them in another file, then “Merge another vault…” to bring in the version on disk";
+
+/// The way out when the file kept changing while it was saved: wait, or take the changes to another file and
+/// sync the two.
+pub const DISK_WAY_OUT_BUSY: &str = "your changes are still here: wait for the other copy to finish writing and press Save again, or use “Save a copy to a synced folder…” and then “Sync with another copy…” with the file on disk";
 
 /// O resultado de uma gravação: o tamanho do arquivo (o último, quando a ordem grava mais de um).
 pub struct Done {
@@ -110,6 +115,9 @@ pub struct Done {
     /// The fingerprint of the bytes written (every target gets the same bytes): what the open vault's file
     /// now holds when it was one of the targets.
     pub known: Option<Known>,
+    /// The fingerprint of the vault written ([`Body::Vault`] only): the base of the next join with a version
+    /// changed on disk.
+    pub base: Option<Base>,
 }
 
 struct InFlight {
@@ -133,11 +141,11 @@ impl Writer {
         let (tx, rx) = std::sync::mpsc::channel();
         let gate = self.gate.clone();
         let spawned = std::thread::Builder::new().name("keys-save".into()).spawn(move || {
-            let (result, known) = match run(write, &gate) {
-                Ok((size, known)) => (Ok(size), Some(known)),
-                Err(error) => (Err(error), None),
+            let (result, known, base) = match run(write, &gate) {
+                Ok((size, known, base)) => (Ok(size), Some(known), base),
+                Err(error) => (Err(error), None, None),
             };
-            let _ = tx.send(Done { tag, result, known });
+            let _ = tx.send(Done { tag, result, known, base });
             ctx.request_repaint();
         });
         spawned.map_err(|error| format!("não deu para subir a thread da gravação: {error}"))?;
@@ -158,7 +166,7 @@ impl Writer {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 let tag = inflight.tag;
                 self.inflight = None;
-                Some(Done { tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None })
+                Some(Done { tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None, base: None })
             }
         }
     }
@@ -170,7 +178,11 @@ impl Writer {
         let inflight = self.inflight.take()?;
         match inflight.rx.recv() {
             Ok(done) => Some(done),
-            Err(_) => Some(Done { tag: inflight.tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None }),
+            Err(_) => {
+                Some(Done {
+                    tag: inflight.tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None, base: None
+                })
+            }
         }
     }
 
@@ -200,10 +212,12 @@ impl Default for Writer {
     }
 }
 
-fn run(write: Write, gate: &Gate) -> Result<(u64, Known), WriteError> {
+fn run(write: Write, gate: &Gate) -> Result<(u64, Known, Option<Base>), WriteError> {
+    let mut base = None;
     let sealed = match write.body {
         Body::Sealed(file) => file,
         Body::Vault { raw, key } => {
+            base = Some(Base::of(&raw));
             let bytes = serde_json::to_vec(&raw).map_err(|error| WriteError::Failed(error.to_string()))?;
             let sealed = key.seal(&bytes).map_err(|error| WriteError::Failed(error.to_string()))?;
             drop(bytes);
@@ -231,7 +245,7 @@ fn run(write: Write, gate: &Gate) -> Result<(u64, Known), WriteError> {
         }
         size = sealed.len() as u64;
     }
-    Ok((size, Known::of(&sealed)))
+    Ok((size, Known::of(&sealed), base))
 }
 
 /// O portão do teste (e um no-op em produção): a gravação para antes do `atomic_write` enquanto o teste

@@ -419,15 +419,13 @@ fn copia_abre(session: &crypto::SessionKey, path: &std::path::Path) -> bool {
     })
 }
 
-/// O JSON decifrado tem cara de cofre: objeto, e `items`/`folders` (quando presentes) são arrays.
-/// Um JSON qualquer que decifrasse viraria "cofre vazio" no merge — e a outra cópia seria regravada.
 /// How many versions changed on disk are joined in a row before the save gives up (a file that keeps
-/// changing while it is saved).
+/// changing while it is saved). A new edit or a Save pressed by the person starts the count again.
 const DISK_MERGE_LIMIT: u8 = 3;
 
 /// The refusal shown when the version on disk could not be joined: what happened, why, and the way out.
-fn disk_refusal(reason: &str) -> String {
-    format!("{}: {}. {}", tr(save::DISK_NOT_MERGED), reason, tr(save::DISK_WAY_OUT))
+fn disk_refusal(reason: &str, way_out: &str) -> String {
+    format!("{}: {}. {}", tr(save::DISK_NOT_MERGED), reason, way_out)
 }
 
 /// Why the version on disk could not be joined, in the window's language.
@@ -435,13 +433,40 @@ fn disk_merge_reason(error: disk_merge::DiskMergeError) -> &'static str {
     match error {
         disk_merge::DiskMergeError::NotAVault => tr("the file on disk is not a .tkeys vault"),
         disk_merge::DiskMergeError::NewerFormat => tr("the file on disk uses a newer format version"),
-        disk_merge::DiskMergeError::OtherKey => tr("the file on disk does not open with this vault's password (was it changed on another copy?)"),
+        disk_merge::DiskMergeError::OtherKey => {
+            tr("the file on disk does not open with this vault's key: a different password, or the file is damaged or incomplete; try saving again")
+        }
+        disk_merge::DiskMergeError::OtherKeySettings => tr("the file on disk was sealed with other key settings (salt or Argon2 parameters)"),
         disk_merge::DiskMergeError::Invalid => tr("the file on disk is not a valid vault"),
     }
 }
 
-fn shape_de_cofre(v: &serde_json::Value) -> bool {
-    v.is_object() && v.get("items").is_none_or(serde_json::Value::is_array) && v.get("folders").is_none_or(serde_json::Value::is_array)
+/// What the window says after saving a vault joined with versions changed on disk: what came in.
+fn disk_merged_text(summary: &disk_merge::DiskSummary) -> String {
+    let mut parts = Vec::new();
+    if summary.added > 0 {
+        parts.push(tr_n(summary.added, "{n} item added from the file on disk", "{n} items added from the file on disk"));
+    }
+    if summary.updated > 0 {
+        parts.push(tr_n(summary.updated, "{n} item updated from the file on disk", "{n} items updated from the file on disk"));
+    }
+    if summary.deleted > 0 {
+        parts.push(tr_n(summary.deleted, "{n} item deleted by the other copy", "{n} items deleted by the other copy"));
+    }
+    if summary.restored > 0 {
+        parts.push(tr_n(summary.restored, "{n} item restored by the other copy", "{n} items restored by the other copy"));
+    }
+    if summary.folders > 0 {
+        parts.push(tr_n(summary.folders, "{n} folder change from the file on disk", "{n} folder changes from the file on disk"));
+    }
+    if summary.conflicts > 0 {
+        parts.push(tr_n(
+            summary.conflicts,
+            "{n} conflict: changed on both sides, the newer one was kept",
+            "{n} conflicts: changed on both sides, the newer one was kept",
+        ));
+    }
+    format!("{}: {}", tr(save::DISK_MERGED), parts.join(", "))
 }
 
 /// O caminho absoluto com `.` e `..` resolvidos no texto, sem tocar no disco: o fallback do [`same_path`] vale
@@ -512,6 +537,9 @@ struct SyncPlan {
     merged: serde_json::Value,
     /// O resumo que a tela mostra.
     summary: merge::MergeSummary,
+    /// The memory's `state_version` the plan was computed from: a vault changed since (an edit, a join with
+    /// the file on disk) makes the plan stale, and applying it would undo that change.
+    version: u64,
 }
 
 /// A junção de um cofre DIFERENTE calculada, esperando a confirmação (o resumo aparece ANTES de gravar).
@@ -523,6 +551,8 @@ struct MergePlan {
     merged: serde_json::Value,
     /// O resumo que a tela mostra.
     summary: merge_other::MergeSummary,
+    /// The memory's `state_version` the join was computed from (see [`SyncPlan::version`]).
+    version: u64,
 }
 
 /// O que espera o resultado de uma gravação ESPECIAL (não é o save do cofre aberto): a ordem é uma só por
@@ -1355,8 +1385,12 @@ struct KeysApp {
     disk_known: Option<vault_file::Known>,
     /// Versions changed on disk joined in a row without a save going through (see [`DISK_MERGE_LIMIT`]).
     disk_merge_streak: u8,
-    /// A version changed on disk was joined into memory: the next save that goes through says so.
-    disk_merged_unsaid: bool,
+    /// What this session last read from or wrote to the vault file, item by item: the common base of the
+    /// three-way join when the file changed on disk (`disk_merge`). `None`: no join, the save is refused.
+    disk_base: Option<disk_merge::Base>,
+    /// What the joins with versions changed on disk brought in since the last save that went through: that
+    /// save says so.
+    disk_merged_unsaid: Option<disk_merge::DiskSummary>,
     /// O fechamento foi cancelado porque o save final falhou: o aviso oferece "Quit without saving".
     quit_blocked: bool,
     /// O trancar foi barrado porque o save falhou: o aviso oferece "Lock without saving".
@@ -1394,6 +1428,8 @@ struct KeysApp {
     merge_error: Option<String>,
     /// A junção calculada, esperando a confirmação do resumo.
     merge_plan: Option<MergePlan>,
+    /// The `state_version` the running "Merge another vault" job started from (it becomes the plan's).
+    merge_started_version: u64,
     /// Paleta de comandos da suíte (lupa e Ctrl+K).
     palette: craft_palette::Palette,
     /// A barra de cima (lupa, tema, engrenagem) neste quadro. Com um diálogo modal aberto o clique
@@ -1527,7 +1563,8 @@ impl KeysApp {
             save_err: None,
             disk_known: None,
             disk_merge_streak: 0,
-            disk_merged_unsaid: false,
+            disk_base: None,
+            disk_merged_unsaid: None,
             quit_blocked: false,
             lock_blocked: false,
             force_quit: false,
@@ -1546,6 +1583,7 @@ impl KeysApp {
             merge_reveal: false,
             merge_error: None,
             merge_plan: None,
+            merge_started_version: 0,
             palette: craft_palette::Palette::default(),
             top_bar_rect: None,
             footer_rect: None,
@@ -1682,7 +1720,8 @@ impl KeysApp {
         self.save_err = None;
         self.disk_known = None;
         self.disk_merge_streak = 0;
-        self.disk_merged_unsaid = false;
+        self.disk_base = None;
+        self.disk_merged_unsaid = None;
         self.lock_blocked = false;
         self.quit_blocked = false;
         self.write_wait = None;
@@ -1856,9 +1895,11 @@ impl KeysApp {
             Ok((plaintext, session)) => match serde_json::from_slice::<serde_json::Value>(&plaintext) {
                 Ok(raw) => {
                     self.path = path.clone();
+                    let base = disk_merge::Base::of(&raw);
                     self.adopt(session, raw);
                     // The bytes that just decrypted: a good vault, the baseline of the next save.
                     self.disk_known = Some(vault_file::Known::of(&file));
+                    self.disk_base = Some(base);
                     remember_last_path(&self.state_file, &path);
                 }
                 Err(_) => self.err = Some(tr("the vault is not valid JSON").into()),
@@ -1987,6 +2028,8 @@ impl KeysApp {
         self.prune_selection();
         self.raw = Some(next);
         self.state_version = self.state_version.wrapping_add(1);
+        // A new edit is a new save the person asked for: the joins start counting again.
+        self.disk_merge_streak = 0;
         #[cfg(test)]
         {
             self.persist_count += 1;
@@ -2062,7 +2105,7 @@ impl KeysApp {
                 Ok(()) => self.inflight_write = Some(tag),
                 Err(error) => {
                     // Sem thread não há gravação: o erro vai para a tela como uma falha do save.
-                    self.on_write_done(save::Done { tag, result: Err(save::WriteError::Failed(error)), known: None });
+                    self.on_write_done(save::Done { tag, result: Err(save::WriteError::Failed(error)), known: None, base: None });
                     return;
                 }
             }
@@ -2112,6 +2155,7 @@ impl KeysApp {
                         self.vault_bytes = size;
                         if done.known.is_some() {
                             self.disk_known = done.known;
+                            self.disk_base = done.base;
                         }
                         self.saved_version = self.saved_version.max(version);
                         if self.err.as_deref() == self.save_err.as_deref() {
@@ -2186,6 +2230,7 @@ impl KeysApp {
                             // Both copies, the open vault's file included, now hold these bytes.
                             if done.known.is_some() {
                                 self.disk_known = done.known;
+                                self.disk_base = done.base;
                             }
                             self.adopt_synced(size);
                         }
@@ -2201,6 +2246,7 @@ impl KeysApp {
                             self.saved_version = self.saved_version.max(version);
                             // The copy is the vault now, and what was written there is what it holds.
                             self.disk_known = done.known;
+                            self.disk_base = done.base;
                             self.path = destino.display().to_string();
                             remember_last_path(&self.state_file, &self.path);
                             let msg = tr("copy checked — this file is the vault now").to_string();
@@ -2294,6 +2340,7 @@ impl KeysApp {
         }
         let version = self.state_version;
         let expect = self.disk_known;
+        let base = disk_merge::Base::of(raw);
         let bytes = serde_json::to_vec(raw).map_err(|error| save::WriteError::Failed(error.to_string()))?;
         let sealed = session.save_key().seal(&bytes).map_err(|error| save::WriteError::Failed(error.to_string()))?;
         let known = match vault_file::save_vault(&path, &sealed, expect.as_ref()) {
@@ -2303,6 +2350,7 @@ impl KeysApp {
         };
         self.vault_bytes = sealed.len() as u64;
         self.disk_known = Some(known);
+        self.disk_base = Some(base);
         self.saved_version = self.saved_version.max(version);
         if self.err.as_deref() == self.save_err.as_deref() {
             self.err = None;
@@ -2312,38 +2360,53 @@ impl KeysApp {
     }
 
     /// The open vault's file changed on disk since this session read or wrote it (another copy saved it): its
-    /// version is opened with this vault's key and joined with the memory by the "Sync with another copy" rule
-    /// (`disk_merge`). The memory then holds the joined vault (still to be saved) and the file read becomes the
-    /// known state, so the next save keeps it as `.bak`. Err: the message for the window; the memory is
-    /// untouched and nothing was written.
+    /// version is opened with this vault's key and joined with the memory in three ways over the session's
+    /// base (`disk_merge`): what changed only on one side wins, so nothing done here is undone. The memory then
+    /// holds the joined vault (still to be saved) and the file read becomes the known state and the new base, so
+    /// the next save keeps it as `.bak`. A summary or sync waiting for confirmation was computed from the old
+    /// memory and is dropped. Err: the message for the window; the memory is untouched and nothing was written.
     fn absorb_disk_change(&mut self) -> Result<(), String> {
         if self.disk_merge_streak >= DISK_MERGE_LIMIT {
-            return Err(disk_refusal(tr("it kept changing while it was being saved")));
+            return Err(disk_refusal(tr("it kept changing while it was being saved"), tr(save::DISK_WAY_OUT_BUSY)));
         }
         let (Some(session), Some(raw)) = (self.session.as_ref(), self.raw.as_ref()) else {
             return Err(tr("the vault could not be saved").into());
         };
+        // Without a base there is no telling a deletion here from an addition there: no join.
+        let Some(base) = self.disk_base.as_ref() else {
+            return Err(tr(save::CHANGED_ON_DISK).into());
+        };
         let path = PathBuf::from(self.path.trim());
-        let file = std::fs::read(&path).map_err(|_| disk_refusal(tr("the file on disk could not be read")))?;
-        let key = Zeroizing::new(session.key_bytes());
-        let joined = disk_merge::merge_disk_version(raw, &file, &key).map_err(|error| disk_refusal(disk_merge_reason(error)))?;
+        let file = std::fs::read(&path).map_err(|_| disk_refusal(tr("the file on disk could not be read"), tr(save::DISK_WAY_OUT)))?;
+        let joined = disk_merge::merge_disk_version(raw, base, &file, session)
+            .map_err(|error| disk_refusal(disk_merge_reason(error), tr(save::DISK_WAY_OUT)))?;
         self.disk_merge_streak += 1;
         self.disk_known = Some(vault_file::Known::of(&file));
+        self.disk_base = Some(joined.disk_base);
         self.items = vault::items_view(&joined.vault);
         self.prune_selection();
         self.raw = Some(joined.vault);
         self.state_version = self.state_version.wrapping_add(1);
-        self.disk_merged_unsaid = true;
+        self.disk_merged_unsaid.get_or_insert_with(disk_merge::DiskSummary::default).add(joined.summary);
+        if self.sync_plan.take().is_some() || self.merge_plan.take().is_some() {
+            self.sync_open = false;
+            self.merge_path.clear();
+            self.err = Some(tr("the vault changed while the summary was open; start again").into());
+        }
         Ok(())
     }
 
-    /// A save went through: the streak of joins ends and, when it carried a version joined from disk, the
-    /// window says so.
+    /// A save went through: the streak of joins ends and, when it carried versions joined from disk that brought
+    /// something in, the window says what.
     fn saved_through_disk_merge(&mut self) {
         self.disk_merge_streak = 0;
-        if std::mem::take(&mut self.disk_merged_unsaid) {
-            self.notice(tr(save::DISK_MERGED).to_string());
+        let Some(summary) = self.disk_merged_unsaid.take() else {
+            return;
+        };
+        if summary.nothing() {
+            return;
         }
+        self.notice(disk_merged_text(&summary));
     }
 
     /// Espera a fila de gravação esvaziar e, se o cofre tem mudança ainda não gravada, grava o retrato AGORA.
@@ -2750,7 +2813,7 @@ impl KeysApp {
         };
         // Shape de cofre ANTES do merge: sem isso, um JSON qualquer decifrado viraria "cofre vazio" e
         // a sincronização regravaria a outra cópia com o conteúdo daqui.
-        if !shape_de_cofre(&other) {
+        if !vault::vault_shaped(&other) {
             self.err = Some(tr("the other copy is not a valid vault").to_string());
             return;
         }
@@ -2759,7 +2822,8 @@ impl KeysApp {
             return;
         };
         let result = merge::merge(raw, &other);
-        self.sync_plan = Some(SyncPlan { other_path: caminho.to_string(), merged: result.vault, summary: result.summary });
+        self.sync_plan =
+            Some(SyncPlan { other_path: caminho.to_string(), merged: result.vault, summary: result.summary, version: self.state_version });
         self.err = None;
         self.sync_open = true;
     }
@@ -2774,6 +2838,12 @@ impl KeysApp {
             return;
         }
         let Some(plan) = self.sync_plan.as_ref() else { return };
+        if plan.version != self.state_version {
+            self.sync_plan = None;
+            self.sync_open = false;
+            self.err = Some(tr("the vault changed while the summary was open; start again").into());
+            return;
+        }
         let Some(session) = self.session.as_ref() else { return };
         let targets = vec![PathBuf::from(&plan.other_path), PathBuf::from(self.path.trim())];
         let write = save::Write { body: save::Body::Vault { raw: plan.merged.clone(), key: session.save_key() }, targets, verify: true, guard: None };
@@ -2858,6 +2928,7 @@ impl KeysApp {
         let Some(base) = self.raw.clone() else {
             return;
         };
+        self.merge_started_version = self.state_version;
         self.start_job(ctx, tr("merging the other vault…"), Job::MergeOther { path: path.to_string(), base, other });
     }
 
@@ -2869,6 +2940,10 @@ impl KeysApp {
             return;
         };
         self.merge_path.clear();
+        if plan.version != self.state_version {
+            self.err = Some(tr("the vault changed while the summary was open; start again").into());
+            return;
+        }
         if self.persist(plan.merged) {
             self.clear_selection();
             self.notice(tr("merged: the other vault's items are in this vault").to_string());
@@ -3402,8 +3477,10 @@ impl KeysApp {
                     self.store_quick_key(&session);
                 }
                 self.path = path.clone();
+                let base = disk_merge::Base::of(&raw);
                 self.adopt(session, raw);
                 self.disk_known = Some(known);
+                self.disk_base = Some(base);
                 remember_last_path(&self.state_file, &path);
                 self.quick_ativa = self.path_has_stored_key();
             }
@@ -3419,8 +3496,10 @@ impl KeysApp {
                             self.store_quick_key(&session);
                         }
                         self.path = path.clone();
+                        let base = disk_merge::Base::of(&raw);
                         self.adopt(session, raw);
                         self.disk_known = Some(vault_file::Known::of(&file));
+                        self.disk_base = Some(base);
                         remember_last_path(&self.state_file, &path);
                     }
                     Err(e) => self.err = Some(e),
@@ -3503,7 +3582,8 @@ impl KeysApp {
                     return;
                 }
                 self.err = None;
-                self.merge_plan = Some(MergePlan { other_path: ready.path, merged: ready.merged, summary: ready.summary });
+                self.merge_plan =
+                    Some(MergePlan { other_path: ready.path, merged: ready.merged, summary: ready.summary, version: self.merge_started_version });
             }
             JobResult::MergeOtherReady(Err(e)) => self.err = Some(self.job_error(e)),
         }
@@ -5892,6 +5972,7 @@ impl KeysApp {
             ui.label(egui::RichText::new(save_error).small().color(skin.danger));
             ui.horizontal(|ui| {
                 if self.write_wait.is_none() && pill(ui, tr("Save"), true).clicked() {
+                    self.disk_merge_streak = 0;
                     self.request_save();
                 }
                 if self.lock_blocked && pill(ui, tr("Lock without saving"), false).clicked() {

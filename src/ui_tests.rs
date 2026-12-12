@@ -562,6 +562,7 @@ fn every_dialog_fits_the_narrow_window() {
                 other_path: r"C:\Users\joao\OneDrive\cofre.tkeys".into(),
                 merged: app.raw.clone().expect("cofre"),
                 summary: crate::merge::MergeSummary { added: 1, to_other: 1, ..Default::default() },
+                version: app.state_version,
             });
             app.sync_open = true;
         }),
@@ -2079,6 +2080,7 @@ fn a_sync_that_loses_the_filtered_folder_falls_back_to_all() {
         other_path: other_path.display().to_string(),
         merged,
         summary: crate::merge::MergeSummary { added: 1, ..Default::default() },
+        version: app.state_version,
     });
     app.sync_open = true;
 
@@ -2763,6 +2765,7 @@ fn the_sync_summary_pluralizes_counts() {
             to_other: 0,
             folders_to_other: 0,
         },
+        version: app.state_version,
     });
     app.sync_open = true;
     let mut harness = harness(app);
@@ -2879,6 +2882,7 @@ fn sync_shots() {
                     to_other: 3,
                     folders_to_other: 1,
                 },
+                version: app.state_version,
             });
             app.sync_open = true;
             let mut harness = harness_sized(app, width);
@@ -3438,6 +3442,7 @@ fn the_scrolled_list_stays_out_of_the_footer_strip_even_with_a_modal_open() {
         other_path: r"C:\Users\Hades\AppData\Local\Temp\opencode\keys-prints-030\cofre-outro.tkeys".into(),
         merged: harness.state().raw.clone().expect("cofre"),
         summary: localkeys_core::merge_other::MergeSummary { added: 1, ..Default::default() },
+        version: harness.state().state_version,
     });
     harness.run_steps(2);
     harness.get_by_label_contains("Merge another vault");
@@ -5508,7 +5513,9 @@ fn a_vault_changed_on_disk_by_another_copy_is_merged_on_save() {
     let backup = localkeys_core::vault_file::backup_path(Path::new(&state.path));
     assert_eq!(std::fs::read(backup).expect("bak"), other, "the version found on disk is the backup");
     let toast = state.toast.as_ref().map(|(message, _)| message.clone()).unwrap_or_default();
-    assert_eq!(toast, crate::save::DISK_MERGED, "the window says what happened");
+    assert!(toast.starts_with(crate::save::DISK_MERGED), "the window says what happened: {toast}");
+    assert!(toast.contains("1 item added from the file on disk"), "{toast}");
+    assert!(toast.contains("1 item updated from the file on disk"), "{toast}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5561,7 +5568,7 @@ fn a_vault_changed_on_disk_with_another_password_is_refused_with_the_reason() {
     assert!(state.is_dirty());
     assert_eq!(item_by_id(state, &a)["favorite"], serde_json::Value::Bool(true), "the change was kept");
     let message = state.save_err.clone().expect("the window says why");
-    assert!(message.contains("does not open with this vault's password"), "{message}");
+    assert!(message.contains("does not open with this vault's key: a different password, or the file is damaged or incomplete"), "{message}");
     assert!(message.contains("Save a copy to a synced folder"), "{message}");
     assert!(harness.query_by_label("Unsaved changes").is_some());
     let _ = std::fs::remove_dir_all(&dir);
@@ -5944,6 +5951,7 @@ fn reach_setups() -> Vec<Reach> {
                 other_path: r"C:\Users\joao\OneDrive\cofre.tkeys".into(),
                 merged: app.raw.clone().expect("cofre"),
                 summary: crate::merge::MergeSummary { added: 1, to_other: 1, ..Default::default() },
+                version: app.state_version,
             });
             app.sync_open = true;
         }),
@@ -5993,8 +6001,9 @@ fn tab_reaches_every_control() {
     assert!(problems.is_empty(), "o Tab não chega em: {problems:#?}");
 }
 
-/// A file that keeps changing while it is saved is not joined forever: after a few joins in a row the save is
-/// refused with the reason, and the change stays in memory.
+/// A file that keeps changing while it is saved is not joined forever: the background save finds it changed,
+/// joins, saves again and finds it changed again; after a few joins in a row the save is refused with the
+/// reason and the way out, and the change stays in memory.
 #[test]
 fn a_vault_that_keeps_changing_on_disk_is_refused_after_a_few_joins() {
     let mut app = unlocked("keeps-changing", Prefs::new("en", ThemeMode::Dark));
@@ -6002,14 +6011,189 @@ fn a_vault_that_keeps_changing_on_disk_is_refused_after_a_few_joins() {
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     app.path = dir.join("cofre.tkeys").display().to_string();
     persist_now(&mut app);
-    app.disk_merge_streak = crate::DISK_MERGE_LIMIT;
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let limit = usize::from(crate::DISK_MERGE_LIMIT);
+    let hold = harness.state().writer.hold_next(limit + 1);
+    harness.state_mut().toggle_favorite(&a);
+    let mut last = Vec::new();
+    for round in 0..=limit {
+        run_until_held(&mut harness);
+        // Another copy writes while this save is about to write.
+        last = save_from_another_copy(harness.state(), |raw| {
+            let name = format!("written by the other copy, round {round}");
+            crate::vault::add_login(raw, crate::vault::LoginForm { name: &name, username: "", password: "z", totp: "", url: "", notes: "" });
+        });
+        hold.release();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // The released save leaves the wait first; then the next one (after a join) reaches it, or none does.
+        while harness.state().writer.held_for_test() {
+            assert!(std::time::Instant::now() < deadline, "the save was not released");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        while harness.state().save_busy() && !harness.state().writer.held_for_test() {
+            assert!(std::time::Instant::now() < deadline, "the save did not come back");
+            harness.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    harness.run_steps(2);
+    let state = harness.state();
+    assert_eq!(std::fs::read(&state.path).expect("read"), last, "the last version on disk was overwritten");
+    assert!(state.is_dirty());
+    assert_eq!(item_by_id(state, &a)["favorite"], serde_json::Value::Bool(true), "the change was kept");
+    let message = state.save_err.clone().expect("the window says why");
+    assert!(message.contains("it kept changing while it was being saved"), "{message}");
+    assert!(message.contains("Sync with another copy"), "{message}");
+    drop(hold);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An app with `app.path` in a fresh scratch folder, saved once (so the session knows the file and its base).
+fn saved(name: &str) -> (KeysApp, PathBuf) {
+    let mut app = unlocked(name, Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch(name);
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    (app, dir)
+}
+
+/// An item deleted for good here stays deleted when the file changed on disk in another item (the join has a
+/// base: the item is in the file only because the other copy never saw it go).
+#[test]
+fn an_item_purged_here_stays_purged_when_the_disk_changed() {
+    let (mut app, dir) = saved("purge-vs-disk");
+    save_from_another_copy(&app, phone_edits);
+    let a = item_id(&app, "account.matrix.org");
+    app.purge_item(&a);
+    assert!(app.flush_saves(), "{:?}", app.save_err);
+    let disk = vault_on_disk(&app);
+    assert!(item_named(&disk, "account.matrix.org").is_none(), "the purged item came back");
+    assert!(item_named(&disk, "1lib.sk (edited on the phone)").is_some());
+    assert!(item_named(&disk, "added on the phone").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A restore from the trash (which only clears `deletedAt`) is not undone by the copy on disk.
+#[test]
+fn a_restore_here_is_not_undone_by_the_disk() {
+    let (mut app, dir) = saved("restore-vs-disk");
+    let a = item_id(&app, "account.matrix.org");
+    app.delete_item(&a);
+    assert!(app.flush_saves(), "{:?}", app.save_err);
+    save_from_another_copy(&app, phone_edits);
+    app.restore_item(&a);
+    assert!(app.flush_saves(), "{:?}", app.save_err);
+    let disk = vault_on_disk(&app);
+    let restored = item_named(&disk, "account.matrix.org").expect("the item");
+    assert!(restored.get("deletedAt").is_none_or(serde_json::Value::is_null), "the restore was undone: {restored}");
+    assert!(item_named(&disk, "added on the phone").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The other copy saved the same content again: the join brings nothing, so no message.
+#[test]
+fn a_join_that_brings_nothing_says_nothing() {
+    let (app, dir) = saved("join-nothing");
+    save_from_another_copy(&app, |_| {});
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().is_dirty(), "{:?}", harness.state().save_err);
+    assert_eq!(harness.state().toast, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file written after a join carries the session's salt and Argon2 parameters (the header bytes 8..36).
+#[test]
+fn the_joined_vault_is_sealed_with_the_session_settings() {
+    let (mut app, dir) = saved("join-header");
+    let header = std::fs::read(&app.path).expect("read")[8..36].to_vec();
+    save_from_another_copy(&app, phone_edits);
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    assert!(app.flush_saves(), "{:?}", app.save_err);
+    assert_eq!(std::fs::read(&app.path).expect("read")[8..36], header[..]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without a base (nothing known about what this session read) there is no join: the old refusal.
+#[test]
+fn without_a_base_the_change_on_disk_is_refused() {
+    let (mut app, dir) = saved("no-base");
+    app.disk_base = None;
     let other = save_from_another_copy(&app, phone_edits);
     let a = item_id(&app, "account.matrix.org");
     app.toggle_favorite(&a);
     assert!(!app.flush_saves());
-    assert_eq!(std::fs::read(&app.path).expect("read"), other, "the other version was overwritten");
-    assert_eq!(item_by_id(&app, &a)["favorite"], serde_json::Value::Bool(true), "the change was kept");
-    let message = app.save_err.clone().expect("the window says why");
-    assert!(message.contains("it kept changing while it was being saved"), "{message}");
+    assert_eq!(std::fs::read(&app.path).expect("read"), other);
+    assert_eq!(app.save_err.as_deref(), Some(crate::save::CHANGED_ON_DISK));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sync summary waiting for confirmation was computed from the memory before the join: it is dropped and the
+/// dialog closed, so confirming cannot write over what came from the disk.
+#[test]
+fn a_join_drops_the_sync_summary_waiting_for_confirmation() {
+    let (mut app, dir) = saved("join-drops-sync");
+    app.sync_plan = Some(crate::SyncPlan {
+        other_path: dir.join("other.tkeys").display().to_string(),
+        merged: app.raw.clone().expect("cofre"),
+        summary: crate::merge::MergeSummary::default(),
+        version: app.state_version,
+    });
+    app.sync_open = true;
+    save_from_another_copy(&app, phone_edits);
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    assert!(app.flush_saves(), "{:?}", app.save_err);
+    assert!(app.sync_plan.is_none(), "the stale plan is still there");
+    assert!(!app.sync_open);
+    assert!(app.err.as_deref().is_some_and(|err| err.contains("start again")), "{:?}", app.err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sync or merge summary computed before the vault changed (an edit) is not applied: it would undo the edit.
+#[test]
+fn a_stale_summary_is_not_applied() {
+    let (mut app, dir) = saved("stale-summary");
+    let before = app.raw.clone().expect("cofre");
+    let other = dir.join("other.tkeys");
+    app.sync_plan = Some(crate::SyncPlan {
+        other_path: other.display().to_string(),
+        merged: before.clone(),
+        summary: crate::merge::MergeSummary::default(),
+        version: app.state_version,
+    });
+    app.merge_plan = Some(crate::MergePlan {
+        other_path: other.display().to_string(),
+        merged: before,
+        summary: localkeys_core::merge_other::MergeSummary::default(),
+        version: app.state_version,
+    });
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    app.sync_apply();
+    assert!(!other.exists(), "the stale sync was written");
+    assert!(app.sync_plan.is_none());
+    app.merge_apply();
+    assert_eq!(item_by_id(&app, &a)["favorite"], serde_json::Value::Bool(true), "the stale merge undid the edit");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The count of joins in a row starts again with a new edit: an old streak does not block the next save.
+#[test]
+fn a_new_edit_starts_the_join_count_again() {
+    let (mut app, dir) = saved("streak-reset");
+    app.disk_merge_streak = crate::DISK_MERGE_LIMIT;
+    save_from_another_copy(&app, phone_edits);
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    assert!(app.flush_saves(), "{:?}", app.save_err);
+    assert!(item_named(&vault_on_disk(&app), "added on the phone").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
