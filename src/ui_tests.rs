@@ -6237,15 +6237,20 @@ fn a_join_drops_a_confirmed_sync_still_in_the_queue() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Every save of the vault carries a higher generation (`rev` at the root), the base of telling an older copy.
+/// Every save of the vault carries the next generation: a higher `rev`, a new `revId` and the `revId` it started
+/// from as `parent`.
 #[test]
 fn every_save_raises_the_generation() {
     let (mut app, dir) = saved("generation");
-    let first = vault_on_disk(&app)["rev"].as_u64().expect("rev");
+    let first = vault_on_disk(&app);
+    let rev = first["rev"].as_u64().expect("rev");
     let a = item_id(&app, "account.matrix.org");
     app.toggle_favorite(&a);
     assert!(app.flush_saves());
-    assert_eq!(vault_on_disk(&app)["rev"].as_u64(), Some(first + 1));
+    let second = vault_on_disk(&app);
+    assert_eq!(second["rev"].as_u64(), Some(rev + 1));
+    assert_ne!(second["revId"], first["revId"], "each write has its own id");
+    assert_eq!(second["parent"], first["revId"], "each write names the version it started from");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
