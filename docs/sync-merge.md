@@ -23,11 +23,28 @@ tipo novo. Os casos de teste comuns aos dois lados estão em `testdata/sync-merg
    na ordem dela; idem para pastas. A comparação dos testes é por `id` e não depende da ordem.
 10. O resultado é gravado **nas duas cópias**; as duas passam a ser iguais.
 
-**A mesma regra no save do desktop.** Quando o arquivo do cofre aberto mudou no disco desde que esta sessão o leu ou
-gravou (outra cópia chegou por um cliente de sincronização, ou outra janela gravou), o save abre a versão do disco
-com a chave da sessão e junta com a memória por esta regra (a memória é a cópia atual, o disco é a outra;
-`crates/core/src/disk_merge.rs`), grava o resultado e guarda a versão encontrada como `.bak`. Se ela não abre com a
-chave ou não é cofre, nada é gravado e a janela diz o motivo.
+**O save do desktop quando o arquivo mudou no disco (junção em três vias).** Quando o arquivo do cofre aberto mudou
+desde que esta sessão o leu ou gravou (outra cópia chegou por um cliente de sincronização, ou outra janela gravou), o
+save abre a versão do disco com a chave da sessão e a junta com a memória **em três vias** sobre a **base** da sessão
+(`crates/core/src/disk_merge.rs`), grava o resultado e guarda a versão encontrada como `.bak`. Vale também para o save
+do fechar, do trancar e o que precede a troca da senha mestra.
+
+- **Base:** para cada item e pasta, o SHA-256 do JSON canônico (chaves em ordem), por `id`. Fica só na memória da
+  sessão (não é segredo, não vai para disco) e é refeita ao abrir o cofre e a cada gravação que dá certo (a do save,
+  a da sincronização e a da cópia); depois de uma junção, a base passa a ser a versão encontrada no disco.
+- **Regras:** apagado de um lado e intocado do outro continua apagado; ausente da base e presente de um lado entra;
+  igual à base de um lado e diferente do outro: ganha o lado que mudou, sem olhar o tempo (favoritar, restaurar,
+  renomear ou apagar pasta, apagar anexo não se perdem); mudou dos dois lados: a regra de tempo acima (pastas, sem
+  tempo: a da memória) e conta como conflito; mudou de um lado e foi apagado do outro: fica o que mudou (conflito).
+- **Sem base** (nenhuma leitura conhecida nesta sessão): não há junção, a gravação é recusada como antes.
+- **Recusa:** a versão do disco que não abre com a chave, que traz outro salt ou outros parâmetros do Argon2 no
+  cabeçalho, ou que não é cofre não é juntada; nada é gravado e a janela diz o motivo e a saída. Depois de três
+  junções seguidas sem uma gravação dar certo (o arquivo não para de mudar) também; edição nova ou Salvar zera a
+  contagem.
+- Um resumo de "Sincronizar com outra cópia" ou "Juntar outro cofre" aberto durante a junção é descartado, e um
+  resumo calculado antes de o cofre mudar não é aplicado.
+
+A "Sincronizar com outra cópia" manual continua em duas vias: entre dois arquivos escolhidos pela pessoa não há base.
 
 ## Resumo (o que a tela mostra antes de gravar)
 
