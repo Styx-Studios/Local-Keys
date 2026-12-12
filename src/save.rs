@@ -216,8 +216,9 @@ fn run(write: Write, gate: &Gate) -> Result<(u64, Known, Option<Base>), WriteErr
     let mut base = None;
     let sealed = match write.body {
         Body::Sealed(file) => file,
-        Body::Vault { raw, key } => {
-            base = Some(Base::of(&raw));
+        Body::Vault { mut raw, key } => {
+            // The digest of exactly what is written goes into the root: a faithful desktop write.
+            base = Some(localkeys_core::disk_merge::seal_digest(&mut raw));
             let bytes = serde_json::to_vec(&raw).map_err(|error| WriteError::Failed(error.to_string()))?;
             let sealed = key.seal(&bytes).map_err(|error| WriteError::Failed(error.to_string()))?;
             drop(bytes);

@@ -6273,3 +6273,31 @@ fn an_older_copy_put_back_does_not_delete_what_was_added_here() {
     assert!(toast.contains("older copy"), "{toast}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Locking with a save in flight and another waiting: the one left over goes out after the session is gone, and it
+/// still carries the next generation (it does not move `rev` back to what the memory had when the vault opened).
+#[test]
+fn locking_with_a_save_waiting_does_not_move_the_generation_back() {
+    let (app, dir) = saved("lock-generation");
+    let key = app.session.as_ref().expect("sessão").key_bytes();
+    let path = PathBuf::from(&app.path);
+    let rev = vault_on_disk(&app)["rev"].as_u64().expect("rev");
+    let a = item_id(&app, "account.matrix.org");
+    let b = item_id(&app, "1lib.sk");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().toggle_favorite(&a);
+    run_until_held(&mut harness);
+    harness.state_mut().toggle_favorite(&b);
+    assert!(harness.state().save_busy());
+    harness.state_mut().lock();
+    hold.release();
+    harness.state_mut().flush_saves();
+    let disk = abrir_com_chave(&key, &path);
+    assert_eq!(disk["rev"].as_u64(), Some(rev + 2), "the leftover write moved the generation back");
+    let by_id = |id: &str| disk["items"].as_array().and_then(|items| items.iter().find(|it| it["id"] == id)).cloned().expect("item");
+    assert_eq!(by_id(&b)["favorite"], serde_json::Value::Bool(true), "the last edit reached the disk");
+    assert_eq!(by_id(&a)["favorite"], serde_json::Value::Bool(true));
+    let _ = std::fs::remove_dir_all(&dir);
+}

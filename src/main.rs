@@ -36,8 +36,8 @@ mod winctl;
 mod ui_tests;
 
 use localkeys_core::{
-    bwdecrypt, card, change_kind, cpf, crypto, disk_merge, export, filters, generator, import, kdbx, merge, merge_other, otpauth, totp, vault,
-    vault_export, vault_file,
+    bwdecrypt, card, change_kind, cpf, crypto, disk_merge, export, filters, generation, generator, import, kdbx, merge, merge_other, otpauth, totp,
+    vault, vault_export, vault_file,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1717,6 +1717,19 @@ impl KeysApp {
         // Ordens de sincronizar/copiar que esperavam a vez morrem com a sessão (a de trocar a senha é um arquivo
         // já recifrado: segue, e o resultado dela ainda invalida a chave do desbloqueio rápido).
         self.write_queue.retain(|(_, tag)| !matches!(tag, save::Tag::Special { .. }));
+        // The snapshot left waiting leaves after the session is gone, unguarded: it gets its generation now, after
+        // the newest one known (the write still in flight, whose generation the memory holds, or the base).
+        let memory_generation = self.raw.as_ref().map(generation::Generation::of).unwrap_or_default();
+        let base_generation = self.disk_base.as_ref().map(|base| base.generation().clone()).unwrap_or_default();
+        let latest = generation::newer(&memory_generation, &base_generation).clone();
+        let epoch = self.session_epoch;
+        for (write, tag) in &mut self.write_queue {
+            if matches!(tag, save::Tag::Snapshot { epoch: queued, .. } if *queued == epoch)
+                && let save::Body::Vault { raw, .. } = &mut write.body
+            {
+                generation::stamp(raw, Some(&latest));
+            }
+        }
         self.state_version = 0;
         self.saved_version = 0;
         self.session_epoch = self.session_epoch.wrapping_add(1);
@@ -2109,6 +2122,11 @@ impl KeysApp {
                 && let save::Body::Vault { raw, .. } = &mut write.body
             {
                 disk_merge::stamp_rev(raw, self.disk_base.as_ref());
+                // The memory follows: a snapshot taken later (one left over at the lock included) chains to this
+                // write instead of going out with an older generation.
+                if let Some(memory) = self.raw.as_mut() {
+                    generation::copy_fields(raw, memory);
+                }
             }
             let ctx = self.app_ctx.clone();
             match self.writer.start(write, tag, ctx) {
@@ -2343,8 +2361,10 @@ impl KeysApp {
     fn write_now_once(&mut self) -> Result<(), save::WriteError> {
         // The generation goes into the memory itself (no copy of a large vault on this thread); a failed write
         // only skips a number.
+        let mut sealed_base = None;
         if let Some(raw) = self.raw.as_mut() {
             disk_merge::stamp_rev(raw, self.disk_base.as_ref());
+            sealed_base = Some(disk_merge::seal_digest(raw));
         }
         let (Some(session), Some(raw)) = (self.session.as_ref(), self.raw.as_ref()) else {
             return Ok(());
@@ -2355,7 +2375,6 @@ impl KeysApp {
         }
         let version = self.state_version;
         let expect = self.disk_known;
-        let base = disk_merge::Base::of(raw);
         let bytes = serde_json::to_vec(raw).map_err(|error| save::WriteError::Failed(error.to_string()))?;
         let sealed = session.save_key().seal(&bytes).map_err(|error| save::WriteError::Failed(error.to_string()))?;
         let known = match vault_file::save_vault(&path, &sealed, expect.as_ref()) {
@@ -2365,7 +2384,7 @@ impl KeysApp {
         };
         self.vault_bytes = sealed.len() as u64;
         self.disk_known = Some(known);
-        self.disk_base = Some(base);
+        self.disk_base = sealed_base;
         self.saved_version = self.saved_version.max(version);
         if self.err.as_deref() == self.save_err.as_deref() {
             self.err = None;

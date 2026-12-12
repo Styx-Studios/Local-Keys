@@ -40,28 +40,46 @@ do fechar, do trancar e o que precede a troca da senha mestra.
   pasta, apagar anexo não se perdem), salvo a versão do disco com `updatedAt` menor que a da memória, que vai para
   a regra de tempo como conflito; mudou dos dois lados: a regra de tempo acima (pastas, sem
   tempo: a da memória) e conta como conflito; mudou de um lado e foi apagado do outro: fica o que mudou (conflito).
-- **Geração (`rev`, `revId`, `parent`).** Campos opcionais na raiz do cofre
-  (`{"version": 1, "rev": 12, "revId": "9f…", "parent": "41…", "folders": [...], "items": [...]}`;
-  `crates/core/src/generation.rs`). Toda gravação do desktop (o save, a sincronização, a cópia) grava `rev` = a maior
-  geração conhecida (a da base e a do próprio cofre gravado) mais um, sem estourar no teto; um `revId` novo (128 bits
-  aleatórios em hex); e `parent` = o `revId` da base da sessão (ausente se a base não tinha). A sincronização manual fica
-  com a maior `rev` das duas cópias antes disso; a junção com o disco, com a maior vista. A troca de senha regrava o
-  arquivo como estava (os campos não mudam). O Android ainda não escreve os campos: ele preserva as chaves da raiz que
-  não conhece (`Extra.unknownKeys` em `Vault.kt`), então grava os três como leu. Versões antigas do desktop também.
+- **Geração (`rev`, `revId`, `parent`, `digest`).** Campos opcionais na raiz do cofre
+  (`{"version": 1, "rev": 12, "revId": "9f…", "parent": "41…", "digest": "c0…", "folders": [...], "items": [...]}`;
+  `crates/core/src/generation.rs`). Toda gravação do desktop (o save, a sincronização, a cópia; também a que sobra na
+  fila ao trancar) grava:
+  - `rev` = a maior geração conhecida (a da base, a da última gravação entregue à fila e a do próprio cofre gravado)
+    mais um, sem estourar no teto;
+  - `revId` = 128 bits aleatórios em hex, novo a cada gravação;
+  - `parent` = o `revId` da base da sessão (ausente se a base não tinha);
+  - `digest` = o SHA-256, em hex minúsculo, das impressões do conteúdo gravado: a de cada item e depois a de cada
+    pasta (as impressões normalizadas de `fingerprint.rs`), cada lista em ordem de `id`, precedida de uma etiqueta
+    (`i`, `f`) e do tamanho, e cada entrada como o tamanho do `id` (u64 LE), o `id` e os 32 bytes da impressão
+    (`disk_merge::Base::content_digest`).
+
+  A sincronização manual fica com a maior `rev` das duas cópias antes disso; a junção com o disco, com a maior vista.
+  A troca de senha regrava o arquivo como estava (os campos não mudam). O Android ainda não escreve os campos: ele
+  preserva as chaves da raiz que não conhece (`Extra.unknownKeys` em `Vault.kt`) e grava os quatro como leu; versões
+  antigas do desktop também. **Quando o Android passar a escrevê-los** (backlog do dev-notes), ele deve gravar os
+  quatro como o desktop, com o `digest` recalculado da mesma forma sobre o conteúdo que grava.
+- **Escrita fiel ou regravada.** Ao ler qualquer versão, o desktop compara o `digest` gravado com o do conteúdo: bate,
+  é uma escrita fiel do desktop; não bate, foi regravada por quem preserva a raiz sem recalcular (o Android, hoje).
 - **A cadeia.** Depois de uma junção, a base passa a ser a versão encontrada no disco; a gravação seguinte leva
-  `parent` = o `revId` dela. Assim, quem leu a versão do disco vê a gravação como descendente exata, e quem gravou por
-  cima da base sem mexer nos campos (o Android) deixa o `revId` da base no arquivo.
-- **Disco que não descende da base.** A decisão só é exata pelos ids: o disco **descende** quando o `revId` dele é o da
-  base (gravado por cima dela por quem preserva a raiz) ou o `parent` dele é o `revId` da base (um desktop que partiu
-  dela); aí o que mudou só no disco entra, sem olhar relógio. `rev` do disco menor que o da base é **cópia mais velha**
-  (um cliente de sincronização pôs de volta a cópia de antes, mesmo que só lhe faltem os itens adicionados aqui), e
-  também a mesma `rev` com outro `revId`: é uma **cópia irmã** com certeza, gravada à parte do mesmo ancestral (quem
-  grava por cima da base preservaria o `revId`, e um desktop que descende dela teria `rev` maior). Qualquer outro
-  caso (`rev` maior sem `parent` batendo; campos ausentes) é heurística: algum item do disco com `updatedAt` menor que o mesmo item na
-  base marca cópia mais velha; senão o disco é tratado como descendente, mas uma versão do disco editada antes da
-  memória vai para a regra de tempo. Na cópia mais velha a junção usa a regra de duas vias inteira acima, menos o que
-  foi apagado aqui depois da base e não foi editado lá desde então (esse continua apagado), e o aviso diz que o disco
-  era uma cópia mais velha.
+  `parent` = o `revId` dela. Assim, quem leu a versão do disco vê a gravação como descendente exata.
+- **Disco que não descende da base.** A decisão só é exata pelos ids e pelo `digest`:
+
+  | o disco, contra a base | resultado |
+  |---|---|
+  | `parent` = o `revId` da base | descende (um desktop partiu dela) |
+  | mesmo `revId`, base fiel, disco regravado | descende (o Android gravou por cima da base) |
+  | mesmo `revId`, base regravada, disco fiel | cópia mais velha (o disco é o original de que a base foi regravada) |
+  | mesmo `revId`, os dois fiéis | a mesma gravação (mesmo conteúdo; descende, nada a juntar) |
+  | mesmo `revId`, os dois regravados, ou sem `digest` | heurística (duas regravações do mesmo original) |
+  | `rev` menor | cópia mais velha |
+  | mesma `rev`, outro `revId` | cópia mais velha (cópia irmã, gravada à parte do mesmo ancestral) |
+  | qualquer outro caso (`rev` maior sem `parent` batendo; campos ausentes) | heurística |
+
+  Quando descende, o que mudou só no disco entra, sem olhar relógio. A heurística: algum item do disco com
+  `updatedAt` menor que o mesmo item na base marca cópia mais velha; senão o disco é tratado como descendente, mas uma
+  versão do disco editada antes da memória vai para a regra de tempo. Na cópia mais velha a junção usa a regra de
+  duas vias inteira acima, menos o que foi apagado aqui depois da base e não foi editado lá desde então (esse continua
+  apagado), e o aviso diz que o disco era uma cópia mais velha.
 - **Sem base** (nenhuma leitura conhecida nesta sessão): não há junção, a gravação é recusada como antes.
 - **Recusa:** a versão do disco que não abre com a chave, que traz outro salt ou outros parâmetros do Argon2 no
   cabeçalho, ou que não é cofre não é juntada; nada é gravado e a janela diz o motivo e a saída. Depois de três
@@ -95,8 +113,8 @@ outra cópia: `toOther` (itens que só existiam aqui ou aqui eram mais novos, in
   - Como o Android não escreve os campos, uma edição dele feita sobre uma cópia que o desktop já tinha passado à
     frente (`rev` menor) é lida como cópia mais velha: a junção não aplica exclusões vindas dele (o que ele apagou
     volta), mas as edições com hora entram pela regra de tempo.
-  - Dois Androids que gravaram por cima da mesma versão deixam o mesmo `revId`: o desktop que leu a versão de um
-    deles vê a do outro como descendente, e as mudanças do primeiro que só ele tinha voltam ao estado do segundo.
+  - Dois Androids que gravaram por cima da mesma versão deixam o mesmo `revId` e dois `digest` que não batem: o
+    desktop que leu a versão de um deles e encontra a do outro cai na heurística.
   - Uma cópia irmã com `rev` maior cujo `parent` não é a base (gravada à parte e depois regravada) que só não tem
     os itens adicionados aqui, ou só difere por lixeira, favorito e outras mudanças sem hora, não se distingue de uma
     cópia que apagou ou mudou isso de verdade; o mesmo vale para arquivo sem os campos (de antes deles, ou regravado
