@@ -156,6 +156,11 @@ pub fn merge(current: &Value, other: &Value) -> MergeResult {
     let mut root = current.as_object().cloned().unwrap_or_default();
     root.insert("items".into(), Value::Array(merged));
     root.insert("folders".into(), Value::Array(folders));
+    // The generation (`rev`, `disk_merge`) is the one root key not taken from the current copy alone: the result
+    // holds the higher of the two, so the next write of it is newer than both.
+    if let Some(rev) = [current, other].iter().filter_map(|vault| vault.get("rev").and_then(Value::as_u64)).max() {
+        root.insert("rev".into(), Value::from(rev));
+    }
     MergeResult { vault: Value::Object(root), summary: s }
 }
 
@@ -186,6 +191,16 @@ pub fn json_same(a: &Value, b: &Value) -> bool {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// The result holds the higher generation of the two copies, whichever is current.
+    #[test]
+    fn the_result_holds_the_higher_generation() {
+        let current = serde_json::json!({"rev": 3, "items": [], "folders": []});
+        let other = serde_json::json!({"rev": 7, "items": [], "folders": []});
+        assert_eq!(merge(&current, &other).vault["rev"], 7);
+        assert_eq!(merge(&other, &current).vault["rev"], 7);
+        assert_eq!(merge(&serde_json::json!({"items": []}), &serde_json::json!({"items": []})).vault.get("rev"), None);
+    }
 
     /// A current vault that is not an object (a damaged JSON in memory) does not abort the process: the
     /// release build aborts on panic, and the merge runs on the save path.

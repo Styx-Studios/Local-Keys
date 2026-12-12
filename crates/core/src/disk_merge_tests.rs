@@ -254,3 +254,71 @@ fn the_android_form_of_an_untouched_item_is_not_a_change() {
     assert_eq!(by_id(&joined.vault, "items", "a"), edited);
     assert!(joined.summary.nothing(), "{:?}", joined.summary);
 }
+
+fn with_rev(mut vault: Value, rev: u64) -> Value {
+    vault["rev"] = json!(rev);
+    vault
+}
+
+/// An older copy that differs only by missing an item added here: the generation tells it, nothing is deleted.
+#[test]
+fn an_older_copy_missing_only_an_item_added_here_deletes_nothing() {
+    let v1 = with_rev(vault(vec![item("a", "A", 10), item("c", "C added here", 15)], vec![]), 6);
+    let older = with_rev(vault(vec![item("a", "A", 10)], vec![]), 5);
+    let joined = join(&v1, &Base::of(&v1), &older);
+    assert_eq!(ids(&joined.vault, "items"), ["a", "c"], "the item added here was deleted");
+    assert!(joined.summary.older_copy);
+    assert_eq!(joined.vault["rev"], json!(6), "the generation went back");
+}
+
+/// This computer's clock is ahead: the phone's later edit has a smaller `updatedAt`, but the generation says the
+/// file descends from the base, so the edit comes in.
+#[test]
+fn a_clock_ahead_here_does_not_hold_back_the_phone_edit() {
+    let opened = with_rev(vault(vec![item("a", "A", 100)], vec![]), 5);
+    let phone = with_rev(vault(vec![item("a", "A edited on the phone", 50)], vec![]), 5);
+    let joined = join(&opened, &Base::of(&opened), &phone);
+    assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A edited on the phone"));
+    assert_eq!(joined.summary, DiskSummary { updated: 1, ..DiskSummary::default() });
+}
+
+/// Without `rev` (a file from before the field) the heuristic decides: the same phone edit, older than the
+/// base's, marks an older copy and the version here stays.
+#[test]
+fn without_a_generation_the_heuristic_decides() {
+    let opened = vault(vec![item("a", "A", 100)], vec![]);
+    let phone = vault(vec![item("a", "A edited on the phone", 50)], vec![]);
+    let joined = join(&opened, &Base::of(&opened), &phone);
+    assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A"));
+    assert!(joined.summary.older_copy);
+}
+
+/// Purged here after the base, and the disk is an older copy that still has it unedited: it does not come back.
+/// Edited there after the base, it does (a change is never thrown away).
+#[test]
+fn an_item_purged_here_does_not_come_back_from_an_older_copy() {
+    let v1 = with_rev(vault(vec![item("a", "A", 10), item("c", "C", 10)], vec![json!({"id": "f", "name": "Work"})]), 6);
+    let memory = with_rev(vault(vec![item("a", "A", 10)], vec![]), 6);
+    let older = with_rev(vault(vec![item("a", "A", 10), item("c", "C", 10)], vec![json!({"id": "f", "name": "Work"})]), 5);
+    let joined = join(&memory, &Base::of(&v1), &older);
+    assert_eq!(ids(&joined.vault, "items"), ["a"], "the purged item came back");
+    assert!(ids(&joined.vault, "folders").is_empty(), "the deleted folder came back");
+    let edited = with_rev(vault(vec![item("a", "A", 10), item("c", "C edited there", 30)], vec![]), 5);
+    let joined = join(&memory, &Base::of(&v1), &edited);
+    assert_eq!(ids(&joined.vault, "items"), ["a", "c"]);
+}
+
+/// Each write carries one more than the highest generation seen; a vault without one starts at 1.
+#[test]
+fn the_next_write_carries_a_higher_generation() {
+    let opened = with_rev(vault(vec![], vec![]), 4);
+    let mut next = opened.clone();
+    stamp_rev(&mut next, Some(&Base::of(&opened)));
+    assert_eq!(next["rev"], json!(5));
+    let mut synced = with_rev(vault(vec![], vec![]), 9);
+    stamp_rev(&mut synced, Some(&Base::of(&opened)));
+    assert_eq!(synced["rev"], json!(10), "a sync result holding a higher generation goes past it");
+    let mut fresh = vault(vec![], vec![]);
+    stamp_rev(&mut fresh, None);
+    assert_eq!(fresh["rev"], json!(1));
+}

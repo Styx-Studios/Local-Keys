@@ -17,10 +17,13 @@
 //!   changed one is kept, also a conflict.
 //!
 //! **A disk that does not descend from the base.** A sync client that resolves a conflict by putting an older
-//! copy back (the phone's V0' replacing this V1) makes every change since look undone. When any item on disk is
-//! older than the same item in the base (an earlier `updatedAt`), the disk is not taken as a descendant: the join falls back to the
-//! two-way rule of the sync, which never deletes, and the summary says so. A copy that is older only by missing
-//! the items added since cannot be told from one that deleted them (the format keeps no tombstones).
+//! copy back (the phone's V0' replacing this V1) makes every change since look undone. The vault's root carries a
+//! generation, `rev`: every desktop write stores one more than the highest it has seen ([`stamp_rev`]); Keys for
+//! Android keeps it as it read it. A `rev` on disk lower than the base's is an older copy, even one that only
+//! lacks the items added since; equal or higher, it descends, whatever the devices' clocks say. A file without
+//! `rev` (written before the field) falls back to a heuristic: an item on disk edited before the same item in the
+//! base (`updatedAt`) marks an older copy. An older copy is joined by the two-way rule of the sync, which never
+//! deletes, minus what was deleted here after the base and not edited there since; the summary says so.
 //!
 //! The manual "Sync with another copy" stays the two-way [`crate::merge::merge`]: there is no common base
 //! between two files the person picks.
@@ -54,6 +57,8 @@ struct Mark {
 /// fingerprint ([`crate::fingerprint`]) of each item and folder, by id. Holds no secret; lives in memory only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Base {
+    /// The vault's generation (`rev` at the root), when the file has one.
+    rev: Option<u64>,
     items: BTreeMap<String, Mark>,
     folders: BTreeMap<String, Mark>,
 }
@@ -61,14 +66,41 @@ pub struct Base {
 impl Base {
     /// The fingerprint of `vault`.
     pub fn of(vault: &Value) -> Self {
-        Base { items: marks(vault, "items", true), folders: marks(vault, "folders", false) }
+        Base { rev: rev_of(vault), items: marks(vault, "items", true), folders: marks(vault, "folders", false) }
     }
 
-    /// No item of `disk` was edited before the same item here (`updatedAt`): `disk` can have been written after
-    /// this base.
-    fn descends_to(&self, disk: &Base) -> bool {
-        disk.items.iter().all(|(id, mark)| self.items.get(id).is_none_or(|base| mark.updated >= base.updated))
+    /// The generation the next write of this vault carries: one more than the highest of this base's and the
+    /// vault's own (a sync result holds the higher of its two copies'). See [`stamp_rev`].
+    pub fn next_rev(&self, vault: &Value) -> u64 {
+        self.rev.unwrap_or(0).max(rev_of(vault).unwrap_or(0)) + 1
     }
+
+    /// Whether `disk` was written after this base, and how sure that is.
+    ///
+    /// With a generation on both sides it is exact: a lower `rev` on disk is an older copy (even one that differs
+    /// only by missing the items added since), an equal or higher one descends (Keys for Android keeps the root's
+    /// keys it does not know, so its saves keep the `rev` they read). Without one (a file from before the field)
+    /// the heuristic: no item on disk edited before the same item here (`updatedAt`).
+    fn descent(&self, disk: &Base) -> Descent {
+        match (self.rev, disk.rev) {
+            (Some(base), Some(disk)) if disk >= base => Descent::Proven,
+            (Some(_), Some(_)) => Descent::Older,
+            _ if disk.items.iter().all(|(id, mark)| self.items.get(id).is_none_or(|base| mark.updated >= base.updated)) => Descent::Likely,
+            _ => Descent::Older,
+        }
+    }
+}
+
+/// How the file on disk relates to the base.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Descent {
+    /// The generations say it was written after the base: what changed only there comes in.
+    Proven,
+    /// No generation, and no item older than the base: taken as a descendant, but a disk version edited before
+    /// the memory's goes to the time rule.
+    Likely,
+    /// An older copy: the two-way rule, nothing deleted.
+    Older,
 }
 
 /// What the join took from the file on disk (the point of view of the vault in memory).
@@ -174,25 +206,65 @@ pub fn merge_disk_version(memory: &Value, base: &Base, disk_file: &[u8], session
 /// The join of `memory` and `disk` over `base` (see the module's rules).
 pub fn join(memory: &Value, base: &Base, disk: &Value) -> Joined {
     let disk_base = Base::of(disk);
-    if !base.descends_to(&disk_base) {
-        return two_way(memory, disk, disk_base);
-    }
-    let mut summary = DiskSummary::default();
-    let items = join_list(Side::of(memory, "items"), Side::of(disk, "items"), &disk_base.items, &base.items, true, &mut |taken, m, d| {
-        count_item(&mut summary, taken, m, d)
-    });
-    let folders =
-        join_list(Side::of(memory, "folders"), Side::of(disk, "folders"), &disk_base.folders, &base.folders, false, &mut |taken, _, _| match taken {
-            Taken::Conflict => summary.conflicts += 1,
-            Taken::FromDisk | Taken::DeletedOnDisk => summary.folders += 1,
-            Taken::Kept => {}
+    let descent = base.descent(&disk_base);
+    let mut joined = if descent == Descent::Older {
+        two_way(memory, base, disk, disk_base)
+    } else {
+        let proven = descent == Descent::Proven;
+        let mut summary = DiskSummary::default();
+        let items = join_list(Lists::of(memory, disk, "items"), &disk_base.items, &base.items, true, proven, &mut |taken, m, d| {
+            count_item(&mut summary, taken, m, d)
         });
-    Joined { vault: with_lists(memory, items, folders), disk_base, summary }
+        let folders =
+            join_list(Lists::of(memory, disk, "folders"), &disk_base.folders, &base.folders, false, proven, &mut |taken, _, _| match taken {
+                Taken::Conflict => summary.conflicts += 1,
+                Taken::FromDisk | Taken::DeletedOnDisk => summary.folders += 1,
+                Taken::Kept => {}
+            });
+        Joined { vault: with_lists(memory, items, folders), disk_base, summary }
+    };
+    // The generation never goes back: the joined vault holds the highest one seen.
+    let highest = [base.rev, joined.disk_base.rev, rev_of(memory)].into_iter().flatten().max();
+    if let (Some(rev), Some(root)) = (highest, joined.vault.as_object_mut()) {
+        root.insert("rev".into(), Value::from(rev));
+    }
+    joined
+}
+
+/// Writes the generation of the next save into `vault` (see [`Base::next_rev`]).
+pub fn stamp_rev(vault: &mut Value, base: Option<&Base>) {
+    let next = base.map_or_else(|| rev_of(vault).unwrap_or(0) + 1, |base| base.next_rev(vault));
+    if let Some(root) = vault.as_object_mut() {
+        root.insert("rev".into(), Value::from(next));
+    }
+}
+
+fn rev_of(vault: &Value) -> Option<u64> {
+    vault.get("rev").and_then(Value::as_u64)
 }
 
 /// The disk is an older copy: the sync's two-way rule (union by id, the newer wins), which never deletes.
-fn two_way(memory: &Value, disk: &Value, disk_base: Base) -> Joined {
-    let result = merge::merge(memory, disk);
+///
+/// What was deleted here after the base is not brought back by it: an item (folder) in the base, gone from the
+/// memory, and on disk not edited since the base (folder: unchanged), stays deleted.
+fn two_way(memory: &Value, base: &Base, disk: &Value, disk_base: Base) -> Joined {
+    let mut result = merge::merge(memory, disk);
+    for (key, base_marks, disk_marks) in [("items", &base.items, &disk_base.items), ("folders", &base.folders, &disk_base.folders)] {
+        let in_memory: std::collections::BTreeSet<&str> = Side::of(memory, key).0.iter().filter_map(id_of).collect();
+        let deleted_here: std::collections::BTreeSet<String> = base_marks
+            .iter()
+            .filter(|(id, base_mark)| {
+                !in_memory.contains(id.as_str())
+                    && disk_marks.get(id.as_str()).is_some_and(|disk_mark| {
+                        if key == "items" { disk_mark.updated <= base_mark.updated } else { disk_mark.hash == base_mark.hash }
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Some(list) = result.vault.get_mut(key).and_then(Value::as_array_mut) {
+            list.retain(|entry| id_of(entry).is_none_or(|id| !deleted_here.contains(id)));
+        }
+    }
     let from = result.summary;
     let summary = DiskSummary {
         added: from.added,
@@ -233,6 +305,18 @@ type Counter<'c> = dyn FnMut(Taken, Option<&Value>, Option<&Value>) + 'c;
 /// One side's list (`items` or `folders`).
 struct Side<'a>(&'a [Value]);
 
+/// The memory's and the disk's lists of one kind.
+struct Lists<'a> {
+    mine: Side<'a>,
+    theirs: Side<'a>,
+}
+
+impl<'a> Lists<'a> {
+    fn of(memory: &'a Value, disk: &'a Value, key: &str) -> Self {
+        Lists { mine: Side::of(memory, key), theirs: Side::of(disk, key) }
+    }
+}
+
 impl<'a> Side<'a> {
     fn of(vault: &'a Value, key: &str) -> Self {
         Side(vault.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice))
@@ -247,13 +331,14 @@ struct Seen<'a> {
 }
 
 fn join_list(
-    mine: Side<'_>,
-    theirs: Side<'_>,
+    lists: Lists<'_>,
     theirs_marks: &BTreeMap<String, Mark>,
     base: &BTreeMap<String, Mark>,
     timed: bool,
+    proven: bool,
     count: &mut Counter<'_>,
 ) -> Vec<Value> {
+    let Lists { mine, theirs } = lists;
     // The disk's marks were computed once (they are the next base); the memory's are computed here, once each.
     let theirs_by_id: BTreeMap<&str, Seen<'_>> = theirs
         .0
@@ -274,7 +359,7 @@ fn join_list(
         mine_ids.insert(id);
         let seen = Seen { value: entry, mark: mark_of(entry, timed) };
         let disk = theirs_by_id.get(id).copied();
-        let (pick, taken) = decide(Some(seen), disk, base.get(id), timed);
+        let (pick, taken) = decide(Some(seen), disk, base.get(id), timed, proven);
         count(taken, Some(entry), disk.map(|d| d.value));
         out.extend(pick.cloned());
     }
@@ -284,7 +369,7 @@ fn join_list(
             continue;
         }
         let Some(disk) = theirs_by_id.get(id).copied() else { continue };
-        let (pick, taken) = decide(None, Some(disk), base.get(id), timed);
+        let (pick, taken) = decide(None, Some(disk), base.get(id), timed, proven);
         count(taken, None, Some(entry));
         out.extend(pick.cloned());
     }
@@ -292,8 +377,9 @@ fn join_list(
 }
 
 /// The three-way rule for one entry. `timed`: items have an effective time; folders do not (the memory's stays
-/// when both changed).
-fn decide<'a>(mine: Option<Seen<'a>>, theirs: Option<Seen<'a>>, base: Option<&Mark>, timed: bool) -> (Option<&'a Value>, Taken) {
+/// when both changed). `proven`: the generations say the disk descends from the base, so a change only there
+/// comes in whatever its time (another device's clock can be behind this one's).
+fn decide<'a>(mine: Option<Seen<'a>>, theirs: Option<Seen<'a>>, base: Option<&Mark>, timed: bool, proven: bool) -> (Option<&'a Value>, Taken) {
     let by_time = |m: Seen<'a>, d: Seen<'a>| {
         // The newer wins; a tie keeps the memory's.
         if timed && d.mark.time > m.mark.time { (Some(d.value), Taken::Conflict) } else { (Some(m.value), Taken::Conflict) }
@@ -306,7 +392,7 @@ fn decide<'a>(mine: Option<Seen<'a>>, theirs: Option<Seen<'a>>, base: Option<&Ma
             match base {
                 // Only the disk changed: it comes in, unless it was edited before the memory's (then the time rule).
                 Some(b) if m.mark.hash == b.hash => {
-                    if !timed || d.mark.updated >= m.mark.updated {
+                    if proven || !timed || d.mark.updated >= m.mark.updated {
                         (Some(d.value), Taken::FromDisk)
                     } else {
                         by_time(m, d)
