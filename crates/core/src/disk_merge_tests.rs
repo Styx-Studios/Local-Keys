@@ -375,7 +375,9 @@ fn a_sibling_with_a_higher_rev_and_another_parent_goes_to_the_heuristic() {
 #[test]
 fn a_desktop_write_from_the_base_is_proven() {
     let here = with_generation(vault(vec![item("a", "A", 100), item("b", "B", 100)], vec![]), 6, "a6", Some("r5"));
-    let child = with_generation(vault(vec![item("a", "A edited there", 60)], vec![]), 7, "c7", Some("a6"));
+    let mut child = vault(vec![item("a", "A edited there", 60)], vec![]);
+    stamp_rev(&mut child, Some(&Base::of(&here)));
+    seal_digest(&mut child);
     let joined = join(&here, &Base::of(&here), &child);
     assert_eq!(ids(&joined.vault, "items"), ["a"]);
     assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A edited there"));
@@ -441,4 +443,30 @@ fn the_same_rev_id_without_a_digest_is_not_proven() {
     let joined = join(&opened, &Base::of(&opened), &phone);
     assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A"), "the heuristic sees an older edit");
     assert!(joined.summary.older_copy);
+}
+
+/// X (desktop) -> A' (the phone's rewrite: adds p, edits q) is what this session read. Another desktop wrote Y from
+/// the original X (its own, earlier edit of q). Y's `parent` is X's `revId`, which A' kept, but its `parentDigest`
+/// is X's content, not A''s: not proven, so the heuristic decides - p is not deleted and q follows the time rule.
+/// A desktop write Z from A' itself is still proven.
+#[test]
+fn a_write_from_the_original_is_not_proven_against_its_rewrite() {
+    let (original, rewrite) = written_and_rewritten(vec![item("a", "A", 10), item("q", "Q", 10)], |raw| {
+        raw["items"][1] = item("q", "Q edited on the phone", 40);
+        raw["items"].as_array_mut().expect("items").push(item("p", "added on the phone", 40));
+    });
+    let mut from_original = original.clone();
+    from_original["items"][1] = item("q", "Q edited on the other desktop", 30);
+    stamp_rev(&mut from_original, Some(&Base::of(&original)));
+    seal_digest(&mut from_original);
+    let joined = join(&rewrite, &Base::of(&rewrite), &from_original);
+    assert_eq!(ids(&joined.vault, "items"), ["a", "p", "q"], "the phone's item was lost");
+    assert_eq!(by_id(&joined.vault, "items", "q")["name"], json!("Q edited on the phone"), "the newer edit lost");
+
+    let mut from_rewrite = rewrite.clone();
+    from_rewrite["items"].as_array_mut().expect("items").retain(|it| it["id"] != "p");
+    stamp_rev(&mut from_rewrite, Some(&Base::of(&rewrite)));
+    seal_digest(&mut from_rewrite);
+    let joined = join(&rewrite, &Base::of(&rewrite), &from_rewrite);
+    assert_eq!(ids(&joined.vault, "items"), ["a", "q"], "a write from the rewrite is proven: its deletion applies");
 }

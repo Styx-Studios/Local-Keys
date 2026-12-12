@@ -96,9 +96,9 @@ impl Base {
         hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    /// Whether `disk` was written after this base, and how sure that is. Exact only by id
-    /// ([`Generation::relation`]): the same `revId`, or a `parent` that is this base's `revId`. A lower `rev` is
-    /// an older copy. Otherwise the heuristic: no item on disk edited before the same item here (`updatedAt`).
+    /// Whether `disk` was written after this base, and how sure that is. Exact only by the generation's ids and
+    /// content digests ([`Generation::relation`], whose table says when); a lower `rev` or a sibling is an older
+    /// copy. Otherwise the heuristic: no item on disk edited before the same item here (`updatedAt`).
     fn descent(&self, disk: &Base) -> Descent {
         match self.generation.relation(&disk.generation) {
             Relation::Descends => Descent::Proven,

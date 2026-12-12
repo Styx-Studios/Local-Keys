@@ -9,15 +9,18 @@
 //!   them.
 //!
 //! - Next to them the desktop writes `digest`: the SHA-256 of the content it wrote (the fingerprints of the items
-//!   and folders, `disk_merge::Base::content_digest`). A writer that keeps the root without recomputing it (Android,
-//!   old desktops) leaves the digest of the content it read. So any version read tells whether it is a **faithful**
-//!   desktop write (the digest matches its content) or a **rewrite** by such a writer (it does not).
+//!   and folders, `disk_merge::Base::content_digest`), and `parentDigest`: the same digest of its base's content
+//!   as it was read. A writer that keeps the root without recomputing it (Android, old desktops) leaves the digest
+//!   of the content it read. So any version read tells whether it is a **faithful** desktop write (the digest
+//!   matches its content) or a **rewrite** by such a writer (it does not), and a `parent` says which content the
+//!   write started from: the original X and its rewrite A' share a `revId`, but not a content digest.
 //!
 //! The decision ([`Generation::relation`]) is exact only by ids and digests:
 //!
 //! | disk against base | result |
 //! |---|---|
-//! | `parent` = base's `revId` | descends (a desktop wrote from the base) |
+//! | `parent` = base's `revId` and `parentDigest` = the base's content digest | descends (a desktop wrote from it) |
+//! | `parent` = base's `revId`, `parentDigest` other or missing | not known (written from another content under that id) |
 //! | same `revId`, base faithful, disk rewritten | descends (written over the base keeping the root) |
 //! | same `revId`, base rewritten, disk faithful | older (the disk is the original the base was rewritten from) |
 //! | same `revId`, both faithful | the same write: descends (same content, nothing to join) |
@@ -37,7 +40,10 @@ pub struct Generation {
     rev: Option<u64>,
     rev_id: Option<String>,
     parent: Option<String>,
+    parent_digest: Option<String>,
     digest: Option<String>,
+    /// The digest of the content this generation was read with ([`Self::check_content`]).
+    content: Option<String>,
     /// Whether `digest` is the digest of the content it was read with ([`Self::check_content`]); `None` without a
     /// digest or before the check.
     faithful: Option<bool>,
@@ -61,14 +67,17 @@ impl Generation {
             rev: vault.get("rev").and_then(Value::as_u64),
             rev_id: text("revId"),
             parent: text("parent"),
+            parent_digest: text("parentDigest"),
             digest: text("digest"),
             faithful: None,
+            content: None,
         }
     }
 
     /// Compares the stored digest with `content` (the digest of the version's items and folders).
     pub fn check_content(&mut self, content: &str) {
         self.faithful = self.digest.as_ref().map(|digest| digest == content);
+        self.content = Some(content.to_string());
     }
 
     pub fn rev(&self) -> Option<u64> {
@@ -79,7 +88,10 @@ impl Generation {
     pub fn relation(&self, disk: &Generation) -> Relation {
         if let Some(base_id) = &self.rev_id {
             if disk.parent.as_ref() == Some(base_id) {
-                return Relation::Descends;
+                // The id alone is not enough: a rewrite keeps the original's `revId`, so the parent's content must
+                // be the base's.
+                let from_this_content = self.content.is_some() && disk.parent_digest == self.content;
+                return if from_this_content { Relation::Descends } else { Relation::Unknown };
             }
             if disk.rev_id.as_ref() == Some(base_id) {
                 return match (self.faithful, disk.faithful) {
@@ -100,17 +112,23 @@ impl Generation {
 }
 
 /// Writes the generation of the next write of `vault` into its root: `rev` one more (saturating) than the
-/// highest of `base`'s and the vault's own, a new `revId`, and `parent` = `base`'s `revId` (removed if none).
+/// highest of `base`'s and the vault's own, a new `revId`, `parent` = `base`'s `revId` and `parentDigest` = the
+/// digest of `base`'s content as read (each removed if unknown).
 pub fn stamp(vault: &mut Value, base: Option<&Generation>) {
     let own = Generation::of(vault);
     let highest = base.and_then(|base| base.rev).unwrap_or(0).max(own.rev.unwrap_or(0));
     let parent = base.and_then(|base| base.rev_id.clone());
+    let parent_digest = base.and_then(|base| base.content.clone());
     if let Some(root) = vault.as_object_mut() {
         root.insert("rev".into(), Value::from(highest.saturating_add(1)));
         root.insert("revId".into(), Value::from(new_id()));
         match parent {
             Some(parent) => root.insert("parent".into(), Value::from(parent)),
             None => root.remove("parent"),
+        };
+        match parent_digest {
+            Some(content) => root.insert("parentDigest".into(), Value::from(content)),
+            None => root.remove("parentDigest"),
         };
         // The digest is of the content as written: it is set when the write is sealed (`disk_merge::seal_digest`).
         // Until then none, so a stamped vault never carries a digest of other content.
@@ -122,7 +140,7 @@ pub fn stamp(vault: &mut Value, base: Option<&Generation>) {
 /// handed to a write, so the next write chains to it).
 pub fn copy_fields(from: &Value, to: &mut Value) {
     let Some(target) = to.as_object_mut() else { return };
-    for key in ["rev", "revId", "parent", "digest"] {
+    for key in ["rev", "revId", "parent", "parentDigest", "digest"] {
         match from.get(key) {
             Some(value) => target.insert(key.to_string(), value.clone()),
             None => target.remove(key),
@@ -155,7 +173,33 @@ mod tests {
     use serde_json::json;
 
     fn generation(rev: u64, id: &str, parent: Option<&str>) -> Generation {
-        Generation { rev: Some(rev), rev_id: Some(id.into()), parent: parent.map(str::to_string), digest: None, faithful: None }
+        Generation { rev: Some(rev), rev_id: Some(id.into()), parent: parent.map(str::to_string), ..Generation::default() }
+    }
+
+    /// A version as the join reads it: its generation, checked against its content (here a stand-in digest).
+    fn read(vault: &Value) -> Generation {
+        let mut generation = Generation::of(vault);
+        generation.check_content("content");
+        generation
+    }
+
+    /// A desktop write from `base` (stamped), as read back.
+    fn written_from(base: &Generation) -> Generation {
+        let mut vault = json!({"items": []});
+        stamp(&mut vault, Some(base));
+        read(&vault)
+    }
+
+    #[test]
+    fn a_parent_proves_descent_only_with_the_content_it_started_from() {
+        let mut original = generation(6, "x6", Some("r5"));
+        original.check_content("x content");
+        let mut rewrite = generation(6, "x6", Some("r5"));
+        rewrite.check_content("rewritten content");
+        assert_eq!(original.relation(&written_from(&original)), Relation::Descends, "written from the original");
+        assert_eq!(rewrite.relation(&written_from(&rewrite)), Relation::Descends, "written from the rewrite");
+        assert_eq!(rewrite.relation(&written_from(&original)), Relation::Unknown, "written from the original, read against its rewrite");
+        assert_eq!(original.relation(&generation(7, "y7", Some("x6"))), Relation::Unknown, "no parentDigest");
     }
 
     fn checked(mut generation: Generation, faithful: bool) -> Generation {
@@ -166,9 +210,10 @@ mod tests {
 
     #[test]
     fn only_the_ids_prove_descent() {
-        let base = generation(6, "a6", Some("r5"));
+        let mut base = generation(6, "a6", Some("r5"));
+        base.check_content("a6 content");
         assert_eq!(base.relation(&generation(6, "a6", Some("r5"))), Relation::Unknown, "same revId, no digest: not known");
-        assert_eq!(base.relation(&generation(7, "x7", Some("a6"))), Relation::Descends, "a desktop write from the base");
+        assert_eq!(base.relation(&written_from(&base)), Relation::Descends, "a desktop write from the base");
         assert_eq!(base.relation(&generation(6, "b6", Some("r5"))), Relation::Older, "a sibling with the same rev");
         assert_eq!(base.relation(&Generation { rev: Some(6), ..Generation::default() }), Relation::Unknown, "no revId: not known");
         assert_eq!(base.relation(&generation(9, "b9", Some("b8"))), Relation::Unknown, "a higher rev on another line");
@@ -192,7 +237,7 @@ mod tests {
     #[test]
     fn a_write_chains_to_its_base() {
         let mut vault = json!({"rev": 4, "revId": "old", "items": []});
-        let base = Generation::of(&vault);
+        let base = read(&vault);
         stamp(&mut vault, Some(&base));
         let written = Generation::of(&vault);
         assert_eq!(written.rev, Some(5));
@@ -204,13 +249,14 @@ mod tests {
         stamp(&mut fresh, None);
         assert_eq!(fresh["rev"], json!(1));
         assert_eq!(fresh.get("parent"), None);
+        assert_eq!(fresh.get("parentDigest"), None);
     }
 
     /// The counter at its ceiling stays there (no overflow), and two writes there are told apart only by id.
     #[test]
     fn the_counter_saturates() {
         let mut vault = json!({"rev": u64::MAX, "revId": "top"});
-        let base = Generation::of(&vault);
+        let base = read(&vault);
         stamp(&mut vault, Some(&base));
         assert_eq!(vault["rev"], json!(u64::MAX));
         assert_eq!(base.relation(&Generation::of(&vault)), Relation::Descends, "chained by parent");
