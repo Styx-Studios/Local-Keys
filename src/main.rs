@@ -2116,8 +2116,9 @@ impl KeysApp {
                 return;
             };
             write.guard = self.guard_for(tag);
-            // A write of this session's vault carries the next generation (`rev`): one more than the base's,
-            // the latest known when it leaves the queue. A leftover of a locked vault goes as it was.
+            // A write of this session's vault carries the next generation: `rev` one more than the base's (the
+            // latest known when it leaves the queue), a new `revId`, and the base's `revId` and content digest as its
+            // parent. A snapshot left over at the lock was stamped by `lock` and goes as it is.
             if write.guard.is_some()
                 && let save::Body::Vault { raw, .. } = &mut write.body
             {
@@ -3527,7 +3528,7 @@ impl KeysApp {
                 self.path = path.clone();
                 self.adopt(session, raw);
                 self.disk_known = Some(known);
-                self.disk_base = Some(base);
+                self.disk_base = Some(*base);
                 remember_last_path(&self.state_file, &path);
                 self.quick_ativa = self.path_has_stored_key();
             }

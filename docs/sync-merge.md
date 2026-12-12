@@ -40,14 +40,16 @@ do fechar, do trancar e o que precede a troca da senha mestra.
   pasta, apagar anexo não se perdem), salvo a versão do disco com `updatedAt` menor que a da memória, que vai para
   a regra de tempo como conflito; mudou dos dois lados: a regra de tempo acima (pastas, sem
   tempo: a da memória) e conta como conflito; mudou de um lado e foi apagado do outro: fica o que mudou (conflito).
-- **Geração (`rev`, `revId`, `parent`, `digest`).** Campos opcionais na raiz do cofre
-  (`{"version": 1, "rev": 12, "revId": "9f…", "parent": "41…", "digest": "c0…", "folders": [...], "items": [...]}`;
+- **Geração (`rev`, `revId`, `parent`, `parentDigest`, `digest`).** Campos opcionais na raiz do cofre
+  (`{"version": 1, "rev": 12, "revId": "9f…", "parent": "41…", "parentDigest": "7a…", "digest": "c0…", "folders": [...], "items": [...]}`;
   `crates/core/src/generation.rs`). Toda gravação do desktop (o save, a sincronização, a cópia; também a que sobra na
   fila ao trancar) grava:
   - `rev` = a maior geração conhecida (a da base, a da última gravação entregue à fila e a do próprio cofre gravado)
     mais um, sem estourar no teto;
   - `revId` = 128 bits aleatórios em hex, novo a cada gravação;
   - `parent` = o `revId` da base da sessão (ausente se a base não tinha);
+  - `parentDigest` = o `digest` do conteúdo da base como foi lida (calculado pelo desktop, não o gravado nela; ausente
+    se não se sabe, como no retrato que sobra na fila ao trancar depois de uma gravação ainda em curso);
   - `digest` = o SHA-256, em hex minúsculo, das impressões do conteúdo gravado: a de cada item e depois a de cada
     pasta (as impressões normalizadas de `fingerprint.rs`), cada lista em ordem de `id`, precedida de uma etiqueta
     (`i`, `f`) e do tamanho, e cada entrada como o tamanho do `id` (u64 LE), o `id` e os 32 bytes da impressão
@@ -55,18 +57,22 @@ do fechar, do trancar e o que precede a troca da senha mestra.
 
   A sincronização manual fica com a maior `rev` das duas cópias antes disso; a junção com o disco, com a maior vista.
   A troca de senha regrava o arquivo como estava (os campos não mudam). O Android ainda não escreve os campos: ele
-  preserva as chaves da raiz que não conhece (`Extra.unknownKeys` em `Vault.kt`) e grava os quatro como leu; versões
+  preserva as chaves da raiz que não conhece (`Extra.unknownKeys` em `Vault.kt`) e grava os cinco como leu; versões
   antigas do desktop também. **Quando o Android passar a escrevê-los** (backlog do dev-notes), ele deve gravar os
-  quatro como o desktop, com o `digest` recalculado da mesma forma sobre o conteúdo que grava.
+  cinco como o desktop: o `digest` recalculado da mesma forma sobre o conteúdo que grava, e o `parentDigest` sobre o
+  conteúdo da versão que leu.
 - **Escrita fiel ou regravada.** Ao ler qualquer versão, o desktop compara o `digest` gravado com o do conteúdo: bate,
   é uma escrita fiel do desktop; não bate, foi regravada por quem preserva a raiz sem recalcular (o Android, hoje).
 - **A cadeia.** Depois de uma junção, a base passa a ser a versão encontrada no disco; a gravação seguinte leva
-  `parent` = o `revId` dela. Assim, quem leu a versão do disco vê a gravação como descendente exata.
+  `parent` = o `revId` dela e `parentDigest` = o conteúdo dela. Assim, quem leu a versão do disco vê a gravação como
+  descendente exata. O `parentDigest` existe porque a regravação do Android guarda o `revId` do original: sem ele, uma
+  gravação feita a partir do original X se provaria descendente da regravação A'.
 - **Disco que não descende da base.** A decisão só é exata pelos ids e pelo `digest`:
 
   | o disco, contra a base | resultado |
   |---|---|
-  | `parent` = o `revId` da base | descende (um desktop partiu dela) |
+  | `parent` = o `revId` da base e `parentDigest` = o conteúdo da base | descende (um desktop partiu dela) |
+  | `parent` = o `revId` da base, `parentDigest` outro ou ausente | heurística (partiu de outro conteúdo com o mesmo id: o original de uma regravação) |
   | mesmo `revId`, base fiel, disco regravado | descende (o Android gravou por cima da base) |
   | mesmo `revId`, base regravada, disco fiel | cópia mais velha (o disco é o original de que a base foi regravada) |
   | mesmo `revId`, os dois fiéis | a mesma gravação (mesmo conteúdo; descende, nada a juntar) |

@@ -6251,6 +6251,7 @@ fn every_save_raises_the_generation() {
     assert_eq!(second["rev"].as_u64(), Some(rev + 1));
     assert_ne!(second["revId"], first["revId"], "each write has its own id");
     assert_eq!(second["parent"], first["revId"], "each write names the version it started from");
+    assert_eq!(second["parentDigest"], first["digest"], "and the content it started from");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

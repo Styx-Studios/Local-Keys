@@ -99,7 +99,7 @@ pub struct Unlocked {
     /// The fingerprint of the bytes that just decrypted: the baseline the first save compares the file with.
     pub known: localkeys_core::vault_file::Known,
     /// The base of the three-way join with a version changed on disk (computed here, off the interface thread).
-    pub base: localkeys_core::disk_merge::Base,
+    pub base: Box<localkeys_core::disk_merge::Base>,
 }
 
 /// Cofre novo: o `.tkeys` já cifrado (a gravação fica na UI).
@@ -257,7 +257,7 @@ fn unlock(path: &str, password: &str, quick: bool) -> Result<Unlocked, JobError>
     let file = std::fs::read(path).map_err(|e| JobError::Msg(format!("{path}: {e}")))?;
     let (plaintext, session) = crypto::open_vault(password, &file).map_err(crypto_err)?;
     let raw = serde_json::from_slice::<serde_json::Value>(&plaintext).map_err(|_| JobError::Msg("vault não é JSON válido".into()))?;
-    let base = localkeys_core::disk_merge::Base::of(&raw);
+    let base = Box::new(localkeys_core::disk_merge::Base::of(&raw));
     Ok(Unlocked {
         path: path.to_string(),
         raw,
