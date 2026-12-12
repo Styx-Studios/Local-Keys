@@ -10,9 +10,9 @@
 //!
 //! So the only exact answers are by id: a file whose `revId` is the base's was written over the base by a writer
 //! that keeps the fields (Android), and one whose `parent` is the base's `revId` was written by a desktop starting
-//! from the base. A lower `rev` is an older copy. Anything else - an equal `rev` with another `revId` (two copies
-//! written apart from the same ancestor), a higher `rev` whose `parent` is not the base, missing fields - is not
-//! known, and the caller falls back to its heuristic.
+//! from the base. A lower `rev` is an older copy, and so is an equal `rev` with another `revId` (a sibling: two
+//! copies written apart from the same ancestor). Anything else - a higher `rev` whose `parent` is not the base,
+//! missing fields - is not known, and the caller falls back to its heuristic.
 
 use rand::RngCore;
 use serde_json::Value;
@@ -30,7 +30,7 @@ pub struct Generation {
 pub enum Relation {
     /// Written after the base: same `revId` (kept by a writer over the base) or `parent` = the base's `revId`.
     Descends,
-    /// A lower `rev`: an older copy.
+    /// A lower `rev`, or the same `rev` under another `revId` (a sibling): not a descendant.
     Older,
     /// The generation does not say.
     Unknown,
@@ -55,6 +55,9 @@ impl Generation {
         }
         match (self.rev, disk.rev) {
             (Some(base), Some(disk)) if disk < base => Relation::Older,
+            // The same `rev` under another `revId` is a sibling for sure: a writer over the base would have kept its
+            // `revId`, and a desktop descending from it would have a higher `rev`.
+            (Some(base), Some(disk_rev)) if disk_rev == base && self.rev_id.is_some() && disk.rev_id.is_some() => Relation::Older,
             _ => Relation::Unknown,
         }
     }
@@ -104,7 +107,8 @@ mod tests {
         let base = generation(6, "a6", Some("r5"));
         assert_eq!(base.relation(&generation(6, "a6", Some("r5"))), Relation::Descends, "written over the base, fields kept");
         assert_eq!(base.relation(&generation(7, "x7", Some("a6"))), Relation::Descends, "a desktop write from the base");
-        assert_eq!(base.relation(&generation(6, "b6", Some("r5"))), Relation::Unknown, "a sibling with the same rev");
+        assert_eq!(base.relation(&generation(6, "b6", Some("r5"))), Relation::Older, "a sibling with the same rev");
+        assert_eq!(base.relation(&Generation { rev: Some(6), rev_id: None, parent: None }), Relation::Unknown, "no revId: not known");
         assert_eq!(base.relation(&generation(9, "b9", Some("b8"))), Relation::Unknown, "a higher rev on another line");
         assert_eq!(base.relation(&generation(5, "r5", None)), Relation::Older);
         assert_eq!(base.relation(&Generation::default()), Relation::Unknown);
@@ -136,6 +140,6 @@ mod tests {
         stamp(&mut vault, Some(&base));
         assert_eq!(vault["rev"], json!(u64::MAX));
         assert_eq!(base.relation(&Generation::of(&vault)), Relation::Descends);
-        assert_eq!(base.relation(&generation(u64::MAX, "other", None)), Relation::Unknown);
+        assert_eq!(base.relation(&generation(u64::MAX, "other", None)), Relation::Older, "a sibling at the ceiling");
     }
 }

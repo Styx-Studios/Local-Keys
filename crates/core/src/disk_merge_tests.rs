@@ -334,8 +334,8 @@ fn the_next_write_carries_a_higher_generation() {
 }
 
 /// Two desktops wrote apart from the same ancestor and both reached `rev` 6; the sync client kept the other one.
-/// Same `rev`, another `revId`: not proven, so the heuristic decides, and here it tells an older copy - the newer
-/// edit here is not undone and the item added here is not deleted.
+/// Same `rev`, another `revId`: a sibling for sure, joined as an older copy - the newer edit here is not undone and
+/// the item added here is not deleted.
 #[test]
 fn a_sibling_with_the_same_rev_undoes_nothing() {
     let here =
@@ -387,4 +387,15 @@ fn the_write_after_a_join_chains_to_the_disk_version() {
     let reader = Base::of(&child);
     let after = join(&child, &reader, &joined.vault);
     assert!(!after.summary.older_copy);
+}
+
+/// A sibling with the same `rev` that differs only by missing the item added here (no item older than the base,
+/// so the heuristic alone would take it as a descendant): the item is not deleted.
+#[test]
+fn a_sibling_with_the_same_rev_missing_an_item_added_here_does_not_delete_it() {
+    let here = with_generation(vault(vec![item("a", "A", 10), item("x", "X added here", 20)], vec![]), 6, "a6", Some("r5"));
+    let sibling = with_generation(vault(vec![item("a", "A", 10)], vec![]), 6, "b6", Some("r5"));
+    let joined = join(&here, &Base::of(&here), &sibling);
+    assert_eq!(ids(&joined.vault, "items"), ["a", "x"], "the item added here was deleted");
+    assert!(joined.summary.older_copy);
 }

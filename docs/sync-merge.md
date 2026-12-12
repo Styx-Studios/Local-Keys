@@ -54,9 +54,10 @@ do fechar, do trancar e o que precede a troca da senha mestra.
 - **Disco que não descende da base.** A decisão só é exata pelos ids: o disco **descende** quando o `revId` dele é o da
   base (gravado por cima dela por quem preserva a raiz) ou o `parent` dele é o `revId` da base (um desktop que partiu
   dela); aí o que mudou só no disco entra, sem olhar relógio. `rev` do disco menor que o da base é **cópia mais velha**
-  (um cliente de sincronização pôs de volta a cópia de antes, mesmo que só lhe faltem os itens adicionados aqui).
-  Qualquer outro caso (mesma `rev` com outro `revId`, uma cópia irmã gravada à parte do mesmo ancestral; `rev` maior
-  sem `parent` batendo; campos ausentes) é heurística: algum item do disco com `updatedAt` menor que o mesmo item na
+  (um cliente de sincronização pôs de volta a cópia de antes, mesmo que só lhe faltem os itens adicionados aqui), e
+  também a mesma `rev` com outro `revId`: é uma **cópia irmã** com certeza, gravada à parte do mesmo ancestral (quem
+  grava por cima da base preservaria o `revId`, e um desktop que descende dela teria `rev` maior). Qualquer outro
+  caso (`rev` maior sem `parent` batendo; campos ausentes) é heurística: algum item do disco com `updatedAt` menor que o mesmo item na
   base marca cópia mais velha; senão o disco é tratado como descendente, mas uma versão do disco editada antes da
   memória vai para a regra de tempo. Na cópia mais velha a junção usa a regra de duas vias inteira acima, menos o que
   foi apagado aqui depois da base e não foi editado lá desde então (esse continua apagado), e o aviso diz que o disco
@@ -96,9 +97,10 @@ outra cópia: `toOther` (itens que só existiam aqui ou aqui eram mais novos, in
     volta), mas as edições com hora entram pela regra de tempo.
   - Dois Androids que gravaram por cima da mesma versão deixam o mesmo `revId`: o desktop que leu a versão de um
     deles vê a do outro como descendente, e as mudanças do primeiro que só ele tinha voltam ao estado do segundo.
-  - Uma cópia irmã (mesma `rev` ou outra linha) que só não tem os itens adicionados aqui, ou só difere por lixeira,
-    favorito e outras mudanças sem hora, não se distingue de uma cópia que apagou ou mudou isso de verdade; o mesmo
-    vale para arquivo sem os campos (de antes deles, ou regravado por um programa que não preserva a raiz).
+  - Uma cópia irmã com `rev` maior cujo `parent` não é a base (gravada à parte e depois regravada) que só não tem
+    os itens adicionados aqui, ou só difere por lixeira, favorito e outras mudanças sem hora, não se distingue de uma
+    cópia que apagou ou mudou isso de verdade; o mesmo vale para arquivo sem os campos (de antes deles, ou regravado
+    por um programa que não preserva a raiz).
   - Em todos os casos vale a cópia de segurança `.bak`, que guarda a versão anterior do arquivo.
 - **Item sem `id` (JSON corrompido).** Cópias reais nunca têm um, mas se tiver: o desktop **mantém** o do cofre
   atual (conservador) e o Android o **descarta** do resultado.

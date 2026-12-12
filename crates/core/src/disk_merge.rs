@@ -20,8 +20,8 @@
 //! copy (the phone's V0', or a sibling another desktop wrote from the same ancestor) makes every change since look
 //! undone. The vault's root carries a generation ([`crate::generation`]: `rev`, `revId`, `parent`). The join
 //! trusts the disk as a descendant only when the ids prove it: the base's `revId` kept, or the base's `revId` as
-//! `parent`. A lower `rev` is an older copy. Everything else (a sibling with the same `rev`, a higher `rev` on
-//! another line, files without the fields) goes to a heuristic: an item on disk edited before the same item in
+//! `parent`. A lower `rev` is an older copy, and so is the same `rev` under another `revId` (a sibling). Everything
+//! else (a higher `rev` on another line, files without the fields) goes to a heuristic: an item on disk edited before the same item in
 //! the base (`updatedAt`) marks an older copy. An older copy is joined by the two-way rule of the sync, which never
 //! deletes, minus what was deleted here after the base and not edited there since; the summary says so.
 //!
