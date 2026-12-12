@@ -172,14 +172,14 @@ impl SessionKey {
         *self.key
     }
 
-    /// Cópia SÓ de escrita da sessão, para a gravação fora da thread da interface (o save do cofre grande).
-    /// Tem a chave derivada e o salt/params, nunca a senha, e se apaga ao sair de escopo (`Zeroizing`).
     /// Whether `other` (the key a file opened with) carries this session's salt and Argon2 parameters: a file
     /// that opens with the same key but names other settings is not this session's vault file.
     pub fn same_key_settings(&self, other: &SessionKey) -> bool {
         self.salt == other.salt && self.params == other.params
     }
 
+    /// Cópia SÓ de escrita da sessão, para a gravação fora da thread da interface (o save do cofre grande).
+    /// Tem a chave derivada e o salt/params, nunca a senha, e se apaga ao sair de escopo (`Zeroizing`).
     pub fn save_key(&self) -> SaveKey {
         SaveKey { key: Zeroizing::new(*self.key), salt: self.salt, params: self.params }
     }

@@ -188,11 +188,69 @@ fn a_newer_format_is_not_joined() {
     assert_eq!(merge_disk_version(&json!({"items": []}), &Base::default(), &file, &session).err(), Some(DiskMergeError::NewerFormat));
 }
 
-/// The fingerprint does not depend on the order of an object's keys.
+/// A sync client put an older copy back (the phone's V0' over this V1): the edit made since and the item added
+/// since are not undone, nothing is deleted, and the summary says the disk was an older copy.
 #[test]
-fn the_fingerprint_ignores_key_order() {
-    let one: Value = serde_json::from_str(r#"{"id": "a", "name": "A", "updatedAt": 1}"#).expect("json");
-    let other: Value = serde_json::from_str(r#"{"updatedAt": 1, "name": "A", "id": "a"}"#).expect("json");
-    assert_eq!(digest(&one), digest(&other));
-    assert_ne!(digest(&one), digest(&json!({"id": "a", "name": "B", "updatedAt": 1})));
+fn an_older_copy_put_back_on_disk_undoes_nothing() {
+    let v1 = vault(vec![item("a", "A edited here", 20), item("b", "B", 10), item("c", "C added here", 15)], vec![]);
+    let mut memory = v1.clone();
+    memory["items"][1]["favorite"] = json!(true);
+    let older = vault(vec![item("a", "A", 10), item("b", "B", 10)], vec![]);
+    let joined = join(&memory, &Base::of(&v1), &older);
+    assert_eq!(ids(&joined.vault, "items"), ["a", "b", "c"], "an item added here was deleted");
+    assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A edited here"), "the edit was undone");
+    assert_eq!(by_id(&joined.vault, "items", "b")["favorite"], json!(true));
+    assert!(joined.summary.older_copy);
+    assert_eq!(joined.summary.deleted, 0);
+}
+
+/// Deleted here, changed on the other copy: the change comes back, as a conflict.
+#[test]
+fn an_item_deleted_here_and_changed_there_comes_back() {
+    let opened = vault(vec![item("a", "A", 10)], vec![]);
+    let joined = join(&vault(vec![], vec![]), &Base::of(&opened), &vault(vec![item("a", "A on the phone", 20)], vec![]));
+    assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A on the phone"));
+    assert_eq!(joined.summary, DiskSummary { conflicts: 1, ..DiskSummary::default() });
+}
+
+/// A folder renamed on both sides (folders have no time): the memory's name stays, as a conflict.
+#[test]
+fn a_folder_changed_on_both_sides_keeps_the_memory_and_counts_a_conflict() {
+    let opened = vault(vec![], vec![json!({"id": "f", "name": "Work"})]);
+    let memory = vault(vec![], vec![json!({"id": "f", "name": "Job"})]);
+    let disk = vault(vec![], vec![json!({"id": "f", "name": "Office"})]);
+    let joined = join(&memory, &Base::of(&opened), &disk);
+    assert_eq!(by_id(&joined.vault, "folders", "f")["name"], json!("Job"));
+    assert_eq!(joined.summary, DiskSummary { conflicts: 1, ..DiskSummary::default() });
+}
+
+/// The other copy took an item out of the trash (only `deletedAt` cleared): it comes in and counts as restored.
+#[test]
+fn a_restore_on_the_other_copy_comes_in_and_is_counted() {
+    let mut trashed = item("a", "A", 10);
+    trashed["deletedAt"] = json!(50);
+    let opened = vault(vec![trashed], vec![]);
+    let mut restored = item("a", "A", 10);
+    restored["deletedAt"] = Value::Null;
+    let joined = join(&opened, &Base::of(&opened), &vault(vec![restored], vec![]));
+    assert!(!in_trash(&by_id(&joined.vault, "items", "a")), "the restore was lost");
+    assert_eq!(joined.summary, DiskSummary { restored: 1, ..DiskSummary::default() });
+}
+
+/// The other copy is Keys for Android, which writes an untouched item back with its defaults (`favorite: false`,
+/// `notes: ""`, `uris: []`, nulls): that is not a change, so the edit made here is not a conflict.
+#[test]
+fn the_android_form_of_an_untouched_item_is_not_a_change() {
+    let desktop = json!({"id": "a", "kind": "login", "name": "Mail", "updatedAt": 9, "login": {"username": "joao", "password": "x"}});
+    let android = json!({
+        "id": "a", "kind": "login", "name": "Mail", "favorite": false, "folderId": null, "notes": "",
+        "createdAt": 0, "updatedAt": 9, "deletedAt": null,
+        "login": {"username": "joao", "password": "x", "uris": [], "totp": ""}
+    });
+    let opened = vault(vec![desktop.clone()], vec![]);
+    let mut edited = desktop;
+    edited["name"] = json!("Mail (edited here)");
+    let joined = join(&vault(vec![edited.clone()], vec![]), &Base::of(&opened), &vault(vec![android], vec![]));
+    assert_eq!(by_id(&joined.vault, "items", "a"), edited);
+    assert!(joined.summary.nothing(), "{:?}", joined.summary);
 }

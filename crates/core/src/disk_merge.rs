@@ -9,11 +9,18 @@
 //! - present in the base and on disk, gone from memory, unchanged on disk: deleted here, stays deleted (and
 //!   the other way round);
 //! - absent from the base, present on one side: added there, it comes in;
-//! - equal to the base on one side and different on the other: the side that changed wins, whatever the times
-//!   (so changes without a time - a favourite, a restore, a folder rename - are not lost);
+//! - equal to the base on one side and different on the other: the side that changed wins (so changes without a
+//!   time - a favourite, a restore, a folder rename - are not lost), except a disk version whose effective time
+//!   is older than the memory's, which goes to the time rule as a conflict;
 //! - changed on both sides: the "Sync with another copy" time rule (`docs/sync-merge.md`; for folders, which
 //!   have no time, the memory) and it counts as a conflict; changed on one side and deleted on the other: the
 //!   changed one is kept, also a conflict.
+//!
+//! **A disk that does not descend from the base.** A sync client that resolves a conflict by putting an older
+//! copy back (the phone's V0' replacing this V1) makes every change since look undone. When any item on disk is
+//! older than the same item in the base (an earlier `updatedAt`), the disk is not taken as a descendant: the join falls back to the
+//! two-way rule of the sync, which never deletes, and the summary says so. A copy that is older only by missing
+//! the items added since cannot be told from one that deleted them (the format keeps no tombstones).
 //!
 //! The manual "Sync with another copy" stays the two-way [`crate::merge::merge`]: there is no common base
 //! between two files the person picks.
@@ -22,29 +29,45 @@
 //! Argon2 parameters as the session: the joined vault is sealed with the session's, so a file with other key
 //! settings is refused rather than silently rewritten with different ones.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::crypto::{self, CryptoError, SessionKey};
-use crate::merge::effective_time;
+use crate::fingerprint::{Hash, digest};
+use crate::merge::{self, effective_time};
 use crate::vault::vault_shaped;
 
-type Hash = [u8; 32];
+/// One entry of the base: its `updatedAt` and effective time (items; 0 for folders) and its fingerprint.
+///
+/// Two times on purpose. The effective time (`updatedAt`, and the `deletedAt` of the item and its attachments)
+/// is the sync rule's "newer". But a restore from the trash clears `deletedAt` and lowers it, so it would read
+/// a restore as an older copy; `updatedAt` only grows with edits, and it is what tells an older copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mark {
+    updated: i64,
+    time: i64,
+    hash: Hash,
+}
 
-/// What the vault held when this session last read it from the file or wrote it there: the fingerprint
-/// (SHA-256 of the canonical JSON) of each item and folder, by id. Holds no secret; lives in memory only.
+/// What the vault held when this session last read it from the file or wrote it there: the effective time and
+/// fingerprint ([`crate::fingerprint`]) of each item and folder, by id. Holds no secret; lives in memory only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Base {
-    items: BTreeMap<String, Hash>,
-    folders: BTreeMap<String, Hash>,
+    items: BTreeMap<String, Mark>,
+    folders: BTreeMap<String, Mark>,
 }
 
 impl Base {
     /// The fingerprint of `vault`.
     pub fn of(vault: &Value) -> Self {
-        Base { items: fingerprints(vault, "items"), folders: fingerprints(vault, "folders") }
+        Base { items: marks(vault, "items", true), folders: marks(vault, "folders", false) }
+    }
+
+    /// No item of `disk` was edited before the same item here (`updatedAt`): `disk` can have been written after
+    /// this base.
+    fn descends_to(&self, disk: &Base) -> bool {
+        disk.items.iter().all(|(id, mark)| self.items.get(id).is_none_or(|base| mark.updated >= base.updated))
     }
 }
 
@@ -63,6 +86,9 @@ pub struct DiskSummary {
     pub conflicts: u64,
     /// Folders the other copy added, renamed or deleted.
     pub folders: u64,
+    /// The file on disk was an older copy (not a descendant of the base): joined by the two-way rule, nothing
+    /// deleted.
+    pub older_copy: bool,
 }
 
 impl DiskSummary {
@@ -79,6 +105,7 @@ impl DiskSummary {
         self.restored += other.restored;
         self.conflicts += other.conflicts;
         self.folders += other.folders;
+        self.older_copy |= other.older_copy;
     }
 }
 
@@ -144,22 +171,47 @@ pub fn merge_disk_version(memory: &Value, base: &Base, disk_file: &[u8], session
     Ok(join(memory, base, &disk))
 }
 
-/// The three-way join of `memory` and `disk` over `base` (see the module's rules).
+/// The join of `memory` and `disk` over `base` (see the module's rules).
 pub fn join(memory: &Value, base: &Base, disk: &Value) -> Joined {
+    let disk_base = Base::of(disk);
+    if !base.descends_to(&disk_base) {
+        return two_way(memory, disk, disk_base);
+    }
     let mut summary = DiskSummary::default();
-    let items = join_list(memory, disk, "items", &base.items, &mut |taken: Taken, m: Option<&Value>, d: Option<&Value>| {
+    let items = join_list(Side::of(memory, "items"), Side::of(disk, "items"), &disk_base.items, &base.items, true, &mut |taken, m, d| {
         count_item(&mut summary, taken, m, d)
     });
-    let folders = join_list(memory, disk, "folders", &base.folders, &mut |taken: Taken, _: Option<&Value>, _: Option<&Value>| match taken {
-        Taken::Conflict => summary.conflicts += 1,
-        Taken::FromDisk | Taken::DeletedOnDisk => summary.folders += 1,
-        Taken::Kept => {}
-    });
-    // The root (version, keys the app does not know) is the memory's, as in the sync rule.
+    let folders =
+        join_list(Side::of(memory, "folders"), Side::of(disk, "folders"), &disk_base.folders, &base.folders, false, &mut |taken, _, _| match taken {
+            Taken::Conflict => summary.conflicts += 1,
+            Taken::FromDisk | Taken::DeletedOnDisk => summary.folders += 1,
+            Taken::Kept => {}
+        });
+    Joined { vault: with_lists(memory, items, folders), disk_base, summary }
+}
+
+/// The disk is an older copy: the sync's two-way rule (union by id, the newer wins), which never deletes.
+fn two_way(memory: &Value, disk: &Value, disk_base: Base) -> Joined {
+    let result = merge::merge(memory, disk);
+    let from = result.summary;
+    let summary = DiskSummary {
+        added: from.added,
+        updated: from.updated + from.trashed,
+        deleted: 0,
+        restored: from.restored,
+        conflicts: from.conflicts,
+        folders: from.folders_added,
+        older_copy: true,
+    };
+    Joined { vault: result.vault, disk_base, summary }
+}
+
+/// The memory's root (version, keys the app does not know) with the joined lists, as in the sync rule.
+fn with_lists(memory: &Value, items: Vec<Value>, folders: Vec<Value>) -> Value {
     let mut root = memory.as_object().cloned().unwrap_or_default();
     root.insert("items".into(), Value::Array(items));
     root.insert("folders".into(), Value::Array(folders));
-    Joined { vault: Value::Object(root), disk_base: Base::of(disk), summary }
+    Value::Object(root)
 }
 
 /// What the join did with one entry, for the summary.
@@ -178,78 +230,107 @@ enum Taken {
 /// Records what the join did with one entry (the memory's and the disk's versions, when present).
 type Counter<'c> = dyn FnMut(Taken, Option<&Value>, Option<&Value>) + 'c;
 
-/// Which version of one entry the joined vault holds.
-enum Pick<'a> {
-    This(&'a Value),
-    None,
+/// One side's list (`items` or `folders`).
+struct Side<'a>(&'a [Value]);
+
+impl<'a> Side<'a> {
+    fn of(vault: &'a Value, key: &str) -> Self {
+        Side(vault.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice))
+    }
 }
 
-fn join_list(memory: &Value, disk: &Value, key: &str, base: &BTreeMap<String, Hash>, count: &mut Counter<'_>) -> Vec<Value> {
-    let empty = Vec::new();
-    let mine = memory.get(key).and_then(Value::as_array).unwrap_or(&empty);
-    let theirs = disk.get(key).and_then(Value::as_array).unwrap_or(&empty);
-    let theirs_by_id: BTreeMap<&str, &Value> = theirs.iter().filter_map(|entry| id_of(entry).map(|id| (id, entry))).collect();
-    let mine_ids: BTreeSet<&str> = mine.iter().filter_map(id_of).collect();
-    let timed = key == "items";
+/// One version of an entry with its mark.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    value: &'a Value,
+    mark: Mark,
+}
 
-    let mut out = Vec::with_capacity(mine.len().max(theirs.len()));
-    for entry in mine {
+fn join_list(
+    mine: Side<'_>,
+    theirs: Side<'_>,
+    theirs_marks: &BTreeMap<String, Mark>,
+    base: &BTreeMap<String, Mark>,
+    timed: bool,
+    count: &mut Counter<'_>,
+) -> Vec<Value> {
+    // The disk's marks were computed once (they are the next base); the memory's are computed here, once each.
+    let theirs_by_id: BTreeMap<&str, Seen<'_>> = theirs
+        .0
+        .iter()
+        .filter_map(|entry| {
+            let id = id_of(entry)?;
+            theirs_marks.get(id).map(|mark| (id, Seen { value: entry, mark: *mark }))
+        })
+        .collect();
+    let mut mine_ids = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(mine.0.len().max(theirs.0.len()));
+    for entry in mine.0 {
         let Some(id) = id_of(entry) else {
             // No id (damaged JSON): kept from memory, as the sync rule does.
             out.push(entry.clone());
             continue;
         };
-        let (pick, taken) = decide(Some(entry), theirs_by_id.get(id).copied(), base.get(id), timed);
-        count(taken, Some(entry), theirs_by_id.get(id).copied());
-        if let Pick::This(value) = pick {
-            out.push(value.clone());
-        }
+        mine_ids.insert(id);
+        let seen = Seen { value: entry, mark: mark_of(entry, timed) };
+        let disk = theirs_by_id.get(id).copied();
+        let (pick, taken) = decide(Some(seen), disk, base.get(id), timed);
+        count(taken, Some(entry), disk.map(|d| d.value));
+        out.extend(pick.cloned());
     }
-    for entry in theirs {
+    for entry in theirs.0 {
         let Some(id) = id_of(entry) else { continue };
         if mine_ids.contains(id) {
             continue;
         }
-        let (pick, taken) = decide(None, Some(entry), base.get(id), timed);
+        let Some(disk) = theirs_by_id.get(id).copied() else { continue };
+        let (pick, taken) = decide(None, Some(disk), base.get(id), timed);
         count(taken, None, Some(entry));
-        if let Pick::This(value) = pick {
-            out.push(value.clone());
-        }
+        out.extend(pick.cloned());
     }
     out
 }
 
-/// The three-way rule for one entry. `timed`: items have an effective time for the both-changed case;
-/// folders do not (the memory's stays).
-fn decide<'a>(mine: Option<&'a Value>, theirs: Option<&'a Value>, base: Option<&Hash>, timed: bool) -> (Pick<'a>, Taken) {
+/// The three-way rule for one entry. `timed`: items have an effective time; folders do not (the memory's stays
+/// when both changed).
+fn decide<'a>(mine: Option<Seen<'a>>, theirs: Option<Seen<'a>>, base: Option<&Mark>, timed: bool) -> (Option<&'a Value>, Taken) {
+    let by_time = |m: Seen<'a>, d: Seen<'a>| {
+        // The newer wins; a tie keeps the memory's.
+        if timed && d.mark.time > m.mark.time { (Some(d.value), Taken::Conflict) } else { (Some(m.value), Taken::Conflict) }
+    };
     match (mine, theirs) {
         (Some(m), Some(d)) => {
-            let (hm, hd) = (digest(m), digest(d));
-            if hm == hd {
-                return (Pick::This(m), Taken::Kept);
+            if m.mark.hash == d.mark.hash {
+                return (Some(m.value), Taken::Kept);
             }
             match base {
-                Some(b) if hm == *b => (Pick::This(d), Taken::FromDisk),
-                Some(b) if hd == *b => (Pick::This(m), Taken::Kept),
-                // Both changed (or both added the same id differently): the newer wins, a tie keeps the memory's.
-                _ if timed && effective_time(d) > effective_time(m) => (Pick::This(d), Taken::Conflict),
-                _ => (Pick::This(m), Taken::Conflict),
+                // Only the disk changed: it comes in, unless it was edited before the memory's (then the time rule).
+                Some(b) if m.mark.hash == b.hash => {
+                    if !timed || d.mark.updated >= m.mark.updated {
+                        (Some(d.value), Taken::FromDisk)
+                    } else {
+                        by_time(m, d)
+                    }
+                }
+                Some(b) if d.mark.hash == b.hash => (Some(m.value), Taken::Kept),
+                // Both changed (or both added the same id differently).
+                _ => by_time(m, d),
             }
         }
         (Some(m), None) => match base {
-            None => (Pick::This(m), Taken::Kept),
-            Some(b) if digest(m) == *b => (Pick::None, Taken::DeletedOnDisk),
+            None => (Some(m.value), Taken::Kept),
+            Some(b) if m.mark.hash == b.hash => (None, Taken::DeletedOnDisk),
             // Changed here, deleted there: the change is not thrown away.
-            Some(_) => (Pick::This(m), Taken::Conflict),
+            Some(_) => (Some(m.value), Taken::Conflict),
         },
         (None, Some(d)) => match base {
-            None => (Pick::This(d), Taken::FromDisk),
+            None => (Some(d.value), Taken::FromDisk),
             // Deleted here and untouched there: stays deleted.
-            Some(b) if digest(d) == *b => (Pick::None, Taken::Kept),
+            Some(b) if d.mark.hash == b.hash => (None, Taken::Kept),
             // Deleted here, changed there: the change comes back.
-            Some(_) => (Pick::This(d), Taken::Conflict),
+            Some(_) => (Some(d.value), Taken::Conflict),
         },
-        (None, None) => (Pick::None, Taken::Kept),
+        (None, None) => (None, Taken::Kept),
     }
 }
 
@@ -274,60 +355,13 @@ fn id_of(entry: &Value) -> Option<&str> {
     entry.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())
 }
 
-fn fingerprints(vault: &Value, key: &str) -> BTreeMap<String, Hash> {
-    vault
-        .get(key)
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|entry| id_of(entry).map(|id| (id.to_string(), digest(entry)))).collect())
-        .unwrap_or_default()
+fn mark_of(entry: &Value, timed: bool) -> Mark {
+    let updated = if timed { entry.get("updatedAt").and_then(Value::as_i64).unwrap_or(0) } else { 0 };
+    Mark { updated, time: if timed { effective_time(entry) } else { 0 }, hash: digest(entry) }
 }
 
-/// SHA-256 of the canonical form of `value`: object keys in sorted order whatever the map type, so the same
-/// content always gives the same fingerprint.
-fn digest(value: &Value) -> Hash {
-    let mut hasher = Sha256::new();
-    feed(&mut hasher, value);
-    hasher.finalize().into()
-}
-
-fn feed(hasher: &mut Sha256, value: &Value) {
-    match value {
-        Value::Null => hasher.update(b"n"),
-        Value::Bool(flag) => hasher.update(if *flag { b"t" } else { b"f" }),
-        Value::Number(number) => {
-            hasher.update(b"#");
-            feed_text(hasher, &number.to_string());
-        }
-        Value::String(text) => {
-            hasher.update(b"s");
-            feed_text(hasher, text);
-        }
-        Value::Array(list) => {
-            hasher.update(b"[");
-            hasher.update((list.len() as u64).to_le_bytes());
-            for entry in list {
-                feed(hasher, entry);
-            }
-        }
-        Value::Object(map) => {
-            hasher.update(b"{");
-            hasher.update((map.len() as u64).to_le_bytes());
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            for key in keys {
-                feed_text(hasher, key);
-                if let Some(entry) = map.get(key) {
-                    feed(hasher, entry);
-                }
-            }
-        }
-    }
-}
-
-/// A string with its length first, so two strings never run into each other.
-fn feed_text(hasher: &mut Sha256, text: &str) {
-    hasher.update((text.len() as u64).to_le_bytes());
-    hasher.update(text.as_bytes());
+fn marks(vault: &Value, key: &str, timed: bool) -> BTreeMap<String, Mark> {
+    Side::of(vault, key).0.iter().filter_map(|entry| id_of(entry).map(|id| (id.to_string(), mark_of(entry, timed)))).collect()
 }
 
 #[cfg(test)]
