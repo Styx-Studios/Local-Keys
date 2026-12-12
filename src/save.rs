@@ -71,7 +71,9 @@ pub struct Guard {
 /// Why a write failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
-    /// The open vault's file changed on disk since this session read or wrote it: nothing was written.
+    /// The open vault's file changed on disk since this session read or wrote it: nothing was written. For
+    /// the save of the open vault the app then joins that version into memory and saves again
+    /// (`KeysApp::absorb_disk_change`); a special order (sync, password change) shows the error.
     ChangedOnDisk,
     Failed(String),
 }
@@ -89,6 +91,17 @@ impl WriteError {
 /// The message of [`WriteError::ChangedOnDisk`]: the English source of the i18n catalogues (a constant, so
 /// the catalogue test in `i18n.rs` checks it by name).
 pub const CHANGED_ON_DISK: &str = "the vault file changed on disk (another program or another copy wrote it), so it was not overwritten; your changes are still here: save a copy to another file, or lock without saving and open the vault again";
+
+/// What the window says when the save found the vault changed on disk and joined that version with the
+/// changes made here (`disk_merge`), then saved the result.
+pub const DISK_MERGED: &str =
+    "the vault file had changed on disk (another copy or another program wrote it); your changes were merged with it and saved";
+
+/// The start of the refusal when the version on disk could not be joined (the reason follows).
+pub const DISK_NOT_MERGED: &str = "the vault file changed on disk and was not overwritten";
+
+/// The end of that refusal: the changes are still in memory, and the way to keep both versions.
+pub const DISK_WAY_OUT: &str = "your changes are still here: use “Save a copy to a synced folder…” to keep them in another file, then “Merge another vault…” to bring in the version on disk";
 
 /// O resultado de uma gravação: o tamanho do arquivo (o último, quando a ordem grava mais de um).
 pub struct Done {

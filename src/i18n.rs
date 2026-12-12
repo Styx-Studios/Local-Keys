@@ -142,7 +142,7 @@ mod tests {
     fn every_text_is_translated() {
         let sources = [include_str!("main.rs"), include_str!("shell.rs"), include_str!("selection_ui.rs")];
         // Texts kept in a constant (too long for one `tr("…")` line), checked by name.
-        let constants = [crate::save::CHANGED_ON_DISK];
+        let constants = [crate::save::CHANGED_ON_DISK, crate::save::DISK_MERGED, crate::save::DISK_NOT_MERGED, crate::save::DISK_WAY_OUT];
         let mut missing = Vec::new();
         for code in ["pt-br", "es"] {
             set_language(code);

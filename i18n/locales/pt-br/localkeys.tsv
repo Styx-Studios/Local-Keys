@@ -324,3 +324,12 @@ filter	All	Todos
 	Lock without saving	Trancar sem salvar
 	the vault could not be saved	não deu para salvar o cofre
 	the vault file changed on disk (another program or another copy wrote it), so it was not overwritten; your changes are still here: save a copy to another file, or lock without saving and open the vault again	o arquivo do cofre mudou no disco (outro programa ou outra cópia o gravou), então não foi sobrescrito; suas mudanças continuam aqui: salve uma cópia em outro arquivo, ou tranque sem salvar e abra o cofre de novo
+	the vault file had changed on disk (another copy or another program wrote it); your changes were merged with it and saved	o arquivo do cofre tinha mudado no disco (outra cópia ou outro programa o gravou); suas mudanças foram juntadas a ele e salvas
+	the vault file changed on disk and was not overwritten	o arquivo do cofre mudou no disco e não foi sobrescrito
+	your changes are still here: use “Save a copy to a synced folder…” to keep them in another file, then “Merge another vault…” to bring in the version on disk	suas mudanças continuam aqui: use “Salvar cópia em pasta sincronizada…” para guardá-las em outro arquivo e depois “Juntar outro cofre…” para trazer a versão do disco
+	it kept changing while it was being saved	ele continuou mudando enquanto era salvo
+	the file on disk could not be read	não deu para ler o arquivo no disco
+	the file on disk is not a .tkeys vault	o arquivo no disco não é um cofre .tkeys
+	the file on disk uses a newer format version	o arquivo no disco usa uma versão de formato mais nova
+	the file on disk does not open with this vault's password (was it changed on another copy?)	o arquivo no disco não abre com a senha deste cofre (ela foi trocada em outra cópia?)
+	the file on disk is not a valid vault	o arquivo no disco não é um cofre válido

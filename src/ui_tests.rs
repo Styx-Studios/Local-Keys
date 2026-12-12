@@ -5435,7 +5435,134 @@ fn a_vault_changed_on_disk_is_not_overwritten_by_the_next_save() {
     assert_eq!(std::fs::read(&harness.state().path).expect("read"), outside, "the outside change was overwritten");
     assert!(harness.state().is_dirty(), "the change is still only in memory");
     assert_eq!(item_by_id(harness.state(), &a)["favorite"], serde_json::Value::Bool(true), "the change was kept");
-    assert_eq!(harness.state().save_err.as_deref(), Some(crate::save::WriteError::ChangedOnDisk.message().as_str()));
+    let message = harness.state().save_err.clone().expect("the window says why");
+    assert!(message.contains("the file on disk is not a .tkeys vault"), "{message}");
+    assert!(message.contains("Merge another vault"), "the way out is offered: {message}");
+    assert!(harness.query_by_label("Unsaved changes").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another copy of the vault saved over the file (another window of the app, or the phone's copy delivered by
+/// a sync client): the file is opened with the vault's key, changed by `edit`, sealed again and written. Returns
+/// the bytes written.
+fn save_from_another_copy(app: &KeysApp, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    let session = app.session.as_ref().expect("cofre aberto");
+    let file = std::fs::read(&app.path).expect("read the vault");
+    let (plain, _) = crate::crypto::open_with_key(&session.key_bytes(), &file).expect("the other copy opens");
+    let mut raw: serde_json::Value = serde_json::from_slice(&plain).expect("json");
+    edit(&mut raw);
+    let sealed = session.seal(&serde_json::to_vec(&raw).expect("json")).expect("seal");
+    std::fs::write(&app.path, &sealed).expect("write the other copy");
+    sealed
+}
+
+/// The vault as it is on disk now, opened with the open vault's key.
+fn vault_on_disk(app: &KeysApp) -> serde_json::Value {
+    let session = app.session.as_ref().expect("cofre aberto");
+    let file = std::fs::read(&app.path).expect("read the vault");
+    let (plain, _) = crate::crypto::open_with_key(&session.key_bytes(), &file).expect("the vault opens");
+    serde_json::from_slice(&plain).expect("json")
+}
+
+fn item_named<'a>(vault: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
+    vault["items"].as_array().and_then(|items| items.iter().find(|it| it["name"] == name))
+}
+
+/// The other copy renames "1lib.sk" (a later edit) and adds an item.
+fn phone_edits(raw: &mut serde_json::Value) {
+    let renamed = raw["items"].as_array_mut().and_then(|items| items.iter_mut().find(|it| it["name"] == "1lib.sk")).expect("1lib.sk");
+    renamed["name"] = serde_json::json!("1lib.sk (edited on the phone)");
+    renamed["updatedAt"] = serde_json::json!(4_102_444_800_000_i64);
+    let form = crate::vault::LoginForm { name: "added on the phone", username: "joao", password: "y", totp: "", url: "", notes: "" };
+    crate::vault::add_login(raw, form);
+}
+
+/// The vault changed on disk because another copy saved it: the next save joins that version with the change in
+/// memory (the "Sync with another copy" rule), writes the result, keeps the other copy's version as `.bak`, and
+/// says so. Neither side is lost.
+#[test]
+fn a_vault_changed_on_disk_by_another_copy_is_merged_on_save() {
+    let mut app = unlocked("merged-on-disk", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("merged-on-disk");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let other = save_from_another_copy(&app, phone_edits);
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    wait_writes_in(&mut harness);
+    harness.run_steps(2);
+
+    let state = harness.state();
+    assert!(!state.is_dirty(), "the joined vault was saved: {:?}", state.save_err);
+    assert_eq!(state.save_err, None);
+    let disk = vault_on_disk(state);
+    let matrix = item_named(&disk, "account.matrix.org").expect("the item");
+    assert_eq!(matrix["favorite"], serde_json::Value::Bool(true), "the change made here was lost");
+    assert!(item_named(&disk, "1lib.sk (edited on the phone)").is_some(), "the other copy's edit was lost");
+    assert!(item_named(&disk, "added on the phone").is_some(), "the other copy's new item was lost");
+    assert!(item_named(&disk, "1lib.sk").is_none(), "the older version of the edited item came back");
+    assert!(state.items.iter().any(|item| item.name == "added on the phone"), "the list shows the joined vault");
+    let backup = localkeys_core::vault_file::backup_path(Path::new(&state.path));
+    assert_eq!(std::fs::read(backup).expect("bak"), other, "the version found on disk is the backup");
+    let toast = state.toast.as_ref().map(|(message, _)| message.clone()).unwrap_or_default();
+    assert_eq!(toast, crate::save::DISK_MERGED, "the window says what happened");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same when the change on disk is found by the save of the close or the lock (`flush_saves` writes on the
+/// interface thread).
+#[test]
+fn the_final_save_merges_a_vault_changed_on_disk_too() {
+    let mut app = unlocked("merged-on-close", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("merged-on-close");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    save_from_another_copy(&app, phone_edits);
+    let a = item_id(&app, "account.matrix.org");
+    // A change in memory that no background save has taken yet: the final save writes it.
+    if let Some(item) =
+        app.raw.as_mut().and_then(|raw| raw["items"].as_array_mut()).and_then(|items| items.iter_mut().find(|it| it["id"] == a.as_str()))
+    {
+        item["favorite"] = serde_json::Value::Bool(true);
+    }
+    app.state_version += 1;
+    assert!(app.flush_saves(), "the final save went through: {:?}", app.save_err);
+    let disk = vault_on_disk(&app);
+    assert_eq!(item_named(&disk, "account.matrix.org").expect("the item")["favorite"], serde_json::Value::Bool(true));
+    assert!(item_named(&disk, "added on the phone").is_some());
+    assert!(item_named(&disk, "1lib.sk (edited on the phone)").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The version on disk does not open with this vault's password (it was changed on the other copy): nothing is
+/// joined or written, the change stays in memory and the window says exactly why and what to do.
+#[test]
+fn a_vault_changed_on_disk_with_another_password_is_refused_with_the_reason() {
+    let mut app = unlocked("other-password-on-disk", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("other-password-on-disk");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let params = crate::crypto::KdfParams { m_cost: 8, t_cost: 1, p_cost: 1 };
+    let (outside, _) = crate::crypto::create_vault_with("another password", br#"{"version": 1, "folders": [], "items": []}"#, params).expect("vault");
+    std::fs::write(&app.path, &outside).expect("outside write");
+    let a = item_id(&app, "account.matrix.org");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().toggle_favorite(&a);
+    wait_writes_in(&mut harness);
+    harness.run_steps(2);
+    let state = harness.state();
+    assert_eq!(std::fs::read(&state.path).expect("read"), outside, "the other version was overwritten");
+    assert!(state.is_dirty());
+    assert_eq!(item_by_id(state, &a)["favorite"], serde_json::Value::Bool(true), "the change was kept");
+    let message = state.save_err.clone().expect("the window says why");
+    assert!(message.contains("does not open with this vault's password"), "{message}");
+    assert!(message.contains("Save a copy to a synced folder"), "{message}");
     assert!(harness.query_by_label("Unsaved changes").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5864,4 +5991,25 @@ fn tab_reaches_every_control() {
         check(name, app);
     }
     assert!(problems.is_empty(), "o Tab não chega em: {problems:#?}");
+}
+
+/// A file that keeps changing while it is saved is not joined forever: after a few joins in a row the save is
+/// refused with the reason, and the change stays in memory.
+#[test]
+fn a_vault_that_keeps_changing_on_disk_is_refused_after_a_few_joins() {
+    let mut app = unlocked("keeps-changing", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("keeps-changing");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    app.disk_merge_streak = crate::DISK_MERGE_LIMIT;
+    let other = save_from_another_copy(&app, phone_edits);
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    assert!(!app.flush_saves());
+    assert_eq!(std::fs::read(&app.path).expect("read"), other, "the other version was overwritten");
+    assert_eq!(item_by_id(&app, &a)["favorite"], serde_json::Value::Bool(true), "the change was kept");
+    let message = app.save_err.clone().expect("the window says why");
+    assert!(message.contains("it kept changing while it was being saved"), "{message}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

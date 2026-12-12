@@ -324,3 +324,12 @@ filter	All	Todos
 	Lock without saving	Bloquear sin guardar
 	the vault could not be saved	no se pudo guardar la bóveda
 	the vault file changed on disk (another program or another copy wrote it), so it was not overwritten; your changes are still here: save a copy to another file, or lock without saving and open the vault again	el archivo del cofre cambió en el disco (otro programa u otra copia lo escribió), así que no se sobrescribió; tus cambios siguen aquí: guarda una copia en otro archivo, o bloquea sin guardar y abre el cofre de nuevo
+	the vault file had changed on disk (another copy or another program wrote it); your changes were merged with it and saved	el archivo de la bóveda había cambiado en el disco (otra copia u otro programa lo escribió); tus cambios se juntaron con él y se guardaron
+	the vault file changed on disk and was not overwritten	el archivo de la bóveda cambió en el disco y no se sobrescribió
+	your changes are still here: use “Save a copy to a synced folder…” to keep them in another file, then “Merge another vault…” to bring in the version on disk	tus cambios siguen aquí: usa “Guardar una copia en una carpeta sincronizada…” para conservarlos en otro archivo y luego “Juntar otra bóveda…” para traer la versión del disco
+	it kept changing while it was being saved	siguió cambiando mientras se guardaba
+	the file on disk could not be read	no se pudo leer el archivo en el disco
+	the file on disk is not a .tkeys vault	el archivo en el disco no es una bóveda .tkeys
+	the file on disk uses a newer format version	el archivo en el disco usa una versión de formato más reciente
+	the file on disk does not open with this vault's password (was it changed on another copy?)	el archivo en el disco no se abre con la contraseña de esta bóveda (¿se cambió en otra copia?)
+	the file on disk is not a valid vault	el archivo en el disco no es una bóveda válida

@@ -8,7 +8,8 @@
 //! - [`save_vault`] is the save of the OPEN vault. Before writing it reads the file on disk and compares it
 //!   with what this session last read (and decrypted) or wrote there ([`Known`]). If it differs, another
 //!   program changed it: nothing is written ([`SaveError::ChangedOnDisk`]) and the caller keeps its
-//!   changes in memory. If it is the same, those bytes are known to be a good vault, and only then they
+//!   changes in memory (the app then joins that version with its own through [`crate::disk_merge`] and
+//!   saves the joined vault, with the version it read as the known state). If it is the same, those bytes are known to be a good vault, and only then they
 //!   become `<file>.bak`; a corrupt current file can therefore never replace a good backup. A `.bak` that
 //!   cannot be written fails the save: a save that would silently run without its backup is not done.
 
