@@ -23,6 +23,12 @@ tipo novo. Os casos de teste comuns aos dois lados estão em `testdata/sync-merg
    na ordem dela; idem para pastas. A comparação dos testes é por `id` e não depende da ordem.
 10. O resultado é gravado **nas duas cópias**; as duas passam a ser iguais.
 
+**A mesma regra no save do desktop.** Quando o arquivo do cofre aberto mudou no disco desde que esta sessão o leu ou
+gravou (outra cópia chegou por um cliente de sincronização, ou outra janela gravou), o save abre a versão do disco
+com a chave da sessão e junta com a memória por esta regra (a memória é a cópia atual, o disco é a outra;
+`crates/core/src/disk_merge.rs`), grava o resultado e guarda a versão encontrada como `.bak`. Se ela não abre com a
+chave ou não é cofre, nada é gravado e a janela diz o motivo.
+
 ## Resumo (o que a tela mostra antes de gravar)
 
 Do ponto de vista do cofre atual: `added` (só na outra), `updated` (a outra era mais nova), `trashed` (a outra

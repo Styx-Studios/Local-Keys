@@ -15,6 +15,8 @@ list what changed in each version.
 
 ## Known gaps
 
+- **A vault changed on disk is noticed only at the next save** on the desktop: until you change something,
+  the window keeps showing the version it opened (the save then merges the two).
 - **Desktop update check** runs at every start with no setting to turn it off (Android's is opt-in).
 - **Error messages from the core** (wrong password, unreadable file) are still in Portuguese inside the
   code instead of going through the translation catalog.
