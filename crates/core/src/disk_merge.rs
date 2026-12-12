@@ -67,7 +67,33 @@ pub struct Base {
 impl Base {
     /// The fingerprint of `vault`.
     pub fn of(vault: &Value) -> Self {
-        Base { generation: Generation::of(vault), items: marks(vault, "items", true), folders: marks(vault, "folders", false) }
+        let mut base = Base { generation: Generation::of(vault), items: marks(vault, "items", true), folders: marks(vault, "folders", false) };
+        let content = base.content_digest();
+        base.generation.check_content(&content);
+        base
+    }
+
+    /// The generation read with this version (and whether its digest matches the content).
+    pub fn generation(&self) -> &Generation {
+        &self.generation
+    }
+
+    /// The `digest` of this content: SHA-256, in lowercase hex, over the fingerprints of the items and then of the
+    /// folders, each list in id order, each entry as the id's length (u64 LE), the id and its 32-byte fingerprint,
+    /// each list after a tag (`i`, `f`) and its length.
+    pub fn content_digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for (tag, list) in [(b"i", &self.items), (b"f", &self.folders)] {
+            hasher.update(tag);
+            hasher.update((list.len() as u64).to_le_bytes());
+            for (id, mark) in list {
+                hasher.update((id.len() as u64).to_le_bytes());
+                hasher.update(id.as_bytes());
+                hasher.update(mark.hash);
+            }
+        }
+        hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     /// Whether `disk` was written after this base, and how sure that is. Exact only by id
@@ -223,6 +249,19 @@ pub fn join(memory: &Value, base: &Base, disk: &Value) -> Joined {
     let highest = [base.generation.rev(), joined.disk_base.generation.rev(), Generation::of(memory).rev()];
     generation::keep_highest(&mut joined.vault, highest);
     joined
+}
+
+/// Seals the content of a write about to be made: computes its base and writes its `digest` into `vault`'s root
+/// (a faithful desktop write). Returns the base, which becomes the session's once the write succeeds.
+pub fn seal_digest(vault: &mut Value) -> Base {
+    let mut base = Base::of(vault);
+    let content = base.content_digest();
+    if let Some(root) = vault.as_object_mut() {
+        root.insert("digest".into(), Value::from(content.clone()));
+    }
+    base.generation = Generation::of(vault);
+    base.generation.check_content(&content);
+    base
 }
 
 /// Writes the generation of the next write of `vault` (one more `rev`, a new `revId`, `parent` = the base's

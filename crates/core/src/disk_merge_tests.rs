@@ -281,12 +281,21 @@ fn an_older_copy_missing_only_an_item_added_here_deletes_nothing() {
     assert_eq!(joined.vault["rev"], json!(6), "the generation went back");
 }
 
-/// This computer's clock is ahead: the phone's later edit has a smaller `updatedAt`, but the phone wrote over the
-/// base keeping its `revId`, which proves the file descends from it, so the edit comes in.
+/// A desktop write (faithful: its digest is its content's), and the phone's rewrite of it: the phone keeps the root
+/// as it read it, so its content no longer matches the digest.
+fn written_and_rewritten(items: Vec<Value>, rewrite: impl FnOnce(&mut Value)) -> (Value, Value) {
+    let mut written = with_generation(vault(items, vec![]), 5, "r5", Some("r4"));
+    seal_digest(&mut written);
+    let mut rewritten = written.clone();
+    rewrite(&mut rewritten);
+    (written, rewritten)
+}
+
+/// This computer's clock is ahead: the phone's later edit has a smaller `updatedAt`, but the phone rewrote the base
+/// (same `revId`, base faithful, disk rewritten), which proves the file descends from it, so the edit comes in.
 #[test]
 fn a_clock_ahead_here_does_not_hold_back_the_phone_edit() {
-    let opened = with_generation(vault(vec![item("a", "A", 100)], vec![]), 5, "r5", Some("r4"));
-    let phone = with_generation(vault(vec![item("a", "A edited on the phone", 50)], vec![]), 5, "r5", Some("r4"));
+    let (opened, phone) = written_and_rewritten(vec![item("a", "A", 100)], |raw| raw["items"][0] = item("a", "A edited on the phone", 50));
     let joined = join(&opened, &Base::of(&opened), &phone);
     assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A edited on the phone"));
     assert_eq!(joined.summary, DiskSummary { updated: 1, ..DiskSummary::default() });
@@ -397,5 +406,39 @@ fn a_sibling_with_the_same_rev_missing_an_item_added_here_does_not_delete_it() {
     let sibling = with_generation(vault(vec![item("a", "A", 10)], vec![]), 6, "b6", Some("r5"));
     let joined = join(&here, &Base::of(&here), &sibling);
     assert_eq!(ids(&joined.vault, "items"), ["a", "x"], "the item added here was deleted");
+    assert!(joined.summary.older_copy);
+}
+
+/// The phone rewrote the base and deleted an item: proven, the deletion applies.
+#[test]
+fn a_phone_rewrite_of_the_base_is_proven() {
+    let (opened, phone) = written_and_rewritten(vec![item("a", "A", 10), item("b", "B", 10)], |raw| {
+        raw["items"].as_array_mut().expect("items").retain(|it| it["id"] != "b");
+    });
+    let joined = join(&opened, &Base::of(&opened), &phone);
+    assert_eq!(ids(&joined.vault, "items"), ["a"]);
+    assert_eq!(joined.summary.deleted, 1);
+}
+
+/// X (desktop) -> A' (the phone's rewrite, adding an item) is what this session read; then the sync client puts the
+/// original X back. Same `revId`, but the base is a rewrite and the disk the faithful original: an older copy, and
+/// nothing the phone added is lost.
+#[test]
+fn the_original_put_back_over_its_rewrite_loses_nothing() {
+    let (original, rewrite) = written_and_rewritten(vec![item("a", "A", 10)], |raw| {
+        raw["items"].as_array_mut().expect("items").push(item("p", "added on the phone", 20));
+    });
+    let joined = join(&rewrite, &Base::of(&rewrite), &original);
+    assert_eq!(ids(&joined.vault, "items"), ["a", "p"], "the phone's item was lost");
+    assert!(joined.summary.older_copy);
+}
+
+/// Same `revId` and no digest (a file from before the field): not proven; the heuristic decides.
+#[test]
+fn the_same_rev_id_without_a_digest_is_not_proven() {
+    let opened = with_generation(vault(vec![item("a", "A", 100)], vec![]), 5, "r5", None);
+    let phone = with_generation(vault(vec![item("a", "A edited on the phone", 50)], vec![]), 5, "r5", None);
+    let joined = join(&opened, &Base::of(&opened), &phone);
+    assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A"), "the heuristic sees an older edit");
     assert!(joined.summary.older_copy);
 }
