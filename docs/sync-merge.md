@@ -62,8 +62,11 @@ do fechar, do trancar e o que precede a troca da senha mestra.
   **O Android grava os cinco como o desktop**, pelo mesmo código: a ponte (`read_generation` e `stamp_generation` em
   `crates/ffi`, sobre `crates/core/src/generation_json.rs`) roda o `Base::of`, o `stamp` e o `seal_digest` do núcleo
   sobre o JSON que o Android lê e grava. A base dele é a última versão lida ou gravada (`VaultRepository`); toda
-  gravação do cofre aberto (o save conferido do `VaultSaver`, a sincronização, que grava a mesma geração nas duas
-  cópias, e o mover para outro lugar) carimba a raiz. O cofre novo sai sem os campos, como no desktop. O vetor comum
+  gravação do cofre aberto carimba a raiz, uma por vez (carimbar, gravar e adotar andam sob o lock do `VaultSaver`):
+  o save conferido, a sincronização (sempre nas duas cópias, com a mesma geração carimbada uma vez, como o
+  `sync_apply` do desktop) e o mover para outro lugar. O cofre novo sai sem os campos, como no desktop. Uma gravação
+  que chegou ao disco mas falhou na releitura não é adotada: a base continua a anterior, e a gravação seguinte (o
+  "gravar por cima" do conflito) sai com a mesma `rev` e outro `revId`, uma cópia irmã da que ficou no disco. O vetor comum
   `testdata/generation/` (o mesmo cofre como o desktop grava e como o Android grava, com os padrões dele) tem o mesmo
   `digest` nos dois lados (`generation_json.rs` e `VaultGenerationTest.kt`). O Android até a 0.17.7 e versões
   antigas do desktop não escrevem os campos: preservam as chaves da raiz que não conhecem e gravam os cinco como

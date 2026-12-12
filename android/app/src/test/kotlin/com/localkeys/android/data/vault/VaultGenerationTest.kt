@@ -2,22 +2,30 @@ package com.localkeys.android.data.vault
 
 import com.localkeys.android.data.crypto.KdfParams
 import com.localkeys.android.data.crypto.TkeysCrypto
+import com.localkeys.android.data.crypto.TkeysError
 import com.localkeys.android.data.crypto.readGeneration
 import com.localkeys.android.data.crypto.stampGeneration
 import com.localkeys.android.data.store.DocumentIo
+import com.localkeys.android.data.sync.VaultMerge
 import com.localkeys.android.ffi.VaultGeneration
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
 
 /**
  * A geração que o Android grava na raiz (`rev`, `revId`, `parent`, `parentDigest`, `digest`), igual à do desktop
@@ -40,12 +48,19 @@ class VaultGenerationTest {
     private val light = KdfParams(mCostKib = 8 * 1024, tCost = 1, pCost = 1)
     private val crypto = TkeysCrypto()
 
-    /** Documento em memória — o mesmo [DocumentIo] que o SAF implementa no app. */
-    private class MemoryDocument(var stored: ByteArray?) : DocumentIo {
-        override fun openOutput(mode: String): OutputStream = object : ByteArrayOutputStream() {
-            override fun close() {
-                stored = toByteArray()
-                super.close()
+    /**
+     * Documento em memória — o mesmo [DocumentIo] que o SAF implementa no app. [slowMs] segura cada gravação (dá tempo
+     * de outra thread chegar no meio); [refuse] faz o provedor recusar.
+     */
+    private class MemoryDocument(var stored: ByteArray?, val slowMs: Long = 0, val refuse: Boolean = false) : DocumentIo {
+        override fun openOutput(mode: String): OutputStream {
+            if (refuse) throw IOException("provider refused")
+            return object : ByteArrayOutputStream() {
+                override fun close() {
+                    if (slowMs > 0) Thread.sleep(slowMs)
+                    stored = toByteArray()
+                    super.close()
+                }
             }
         }
 
@@ -54,6 +69,103 @@ class VaultGenerationTest {
 
     private fun root(document: MemoryDocument): JSONObject =
         JSONObject(String(crypto.openVault(password, document.stored!!).plaintext))
+
+    /** O cofre do vetor aberto num repositório, com o gravador já semeado; devolve o arquivo cifrado também. */
+    private fun opened(repository: VaultRepository = VaultRepository(crypto)): Triple<VaultRepository, VaultSaver, ByteArray> {
+        val file = crypto.createVault(password, vector("android.json").toByteArray(), light).file
+        repository.unlock(file, password)
+        val saver = VaultSaver(repository)
+        saver.seed(file)
+        return Triple(repository, saver, file)
+    }
+
+    private fun Vault.renamed(id: String, name: String): Vault = copy(items = items.map { if (it.id == id) it.copy(name = name) else it })
+
+    private fun generationOf(vault: Vault): JSONObject = JSONObject(vault.toJson())
+
+    @Test
+    fun `two saves at the same time chain instead of becoming siblings`() {
+        val (repository, saver, file) = opened()
+        val document = MemoryDocument(file, slowMs = 150)
+        val start = CountDownLatch(1)
+        val committed = Collections.synchronizedList(mutableListOf<Vault>())
+        val failures = Collections.synchronizedList(mutableListOf<Throwable>())
+        val threads = listOf("i1", "i2").map { id ->
+            Thread {
+                try {
+                    start.await()
+                    // Os dois candidatos partem da MESMA memória (rev 12), como dois saves disparados juntos.
+                    committed += saver.saveAndCommit(repository.vault.renamed(id, "edited $id"), document)
+                } catch (e: Throwable) {
+                    failures += e
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        start.countDown()
+        threads.forEach { it.join(30_000) }
+
+        assertEquals("nenhuma falha: $failures", emptyList<Throwable>(), failures.toList())
+        val byRev = committed.map(::generationOf).sortedBy { it.getLong("rev") }
+        assertEquals(listOf(13L, 14L), byRev.map { it.getLong("rev") })
+        assertEquals("o segundo parte do primeiro", byRev[0].getString("revId"), byRev[1].getString("parent"))
+        assertEquals("o segundo parte do conteúdo do primeiro", byRev[0].getString("digest"), byRev[1].getString("parentDigest"))
+        assertEquals(14L, root(document).getLong("rev"))
+    }
+
+    @Test
+    fun `a stamp that fails saves nothing and leaves the memory as it was`() {
+        val (repository, saver, file) = opened(VaultRepository(crypto) { _, _ -> throw TkeysError.Corrupted })
+        val document = MemoryDocument(file)
+        val before = repository.vault
+        val base = repository.baseGeneration
+
+        assertThrows(TkeysError.Corrupted::class.java) { saver.saveAndCommit(before.renamed("i1", "edited"), document) }
+
+        assertEquals("a memória não muda", before, repository.vault)
+        assertEquals("a base não muda", base, repository.baseGeneration)
+        assertArrayEquals("o arquivo não muda", file, document.stored)
+        assertArrayEquals("o conhecido não muda", file, saver.known)
+    }
+
+    @Test
+    fun `the sync writes both copies with one generation even when only the other changes`() {
+        val (repository, saver, file) = opened()
+        val document = MemoryDocument(file)
+        // A outra cópia não tem o i3: só ela muda com a junção (o cofre atual já tem tudo).
+        val otherVault = Vault.parse(vector("android.json")).let { it.copy(items = it.items.filterNot { item -> item.id == "i3" }) }
+        val otherFile = repository.openOtherWithSessionKey(file)!!.session.seal(otherVault.toJson().toByteArray())
+        val other = repository.openOtherWithSessionKey(otherFile)!!
+        val otherDocument = MemoryDocument(otherFile)
+        val merged = VaultMerge.merge(repository.vault, other.vault).vault
+
+        val written = saver.saveSync(merged, document, other, otherDocument)
+
+        assertNull(written.otherProblem)
+        val here = root(document)
+        val there = JSONObject(String(crypto.openVault(password, otherDocument.stored!!).plaintext))
+        assertEquals("a atual também foi gravada", 13L, here.getLong("rev"))
+        for (key in listOf("rev", "revId", "parent", "parentDigest", "digest")) {
+            assertEquals("$key igual nas duas cópias", here.get(key).toString(), there.get(key).toString())
+        }
+        assertEquals("a outra ganhou o i3", 3, there.getJSONArray("items").length())
+        assertEquals(here.getString("revId"), generationOf(repository.vault).getString("revId"))
+        assertEquals(written.vault, repository.vault)
+    }
+
+    @Test
+    fun `a sync whose other copy fails keeps the current written and says why`() {
+        val (repository, saver, file) = opened()
+        val document = MemoryDocument(file)
+        val other = repository.openOtherWithSessionKey(file)!!
+        val merged = VaultMerge.merge(repository.vault, other.vault).vault
+
+        val written = saver.saveSync(merged, document, other, MemoryDocument(file, refuse = true))
+
+        assertNotNull(written.otherProblem)
+        assertEquals(13L, root(document).getLong("rev"))
+        assertEquals(written.vault, repository.vault)
+    }
 
     @Test
     fun `the shared vector has the desktop's digest in both forms`() {

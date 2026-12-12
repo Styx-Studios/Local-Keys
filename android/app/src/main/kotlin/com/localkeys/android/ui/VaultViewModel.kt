@@ -1105,10 +1105,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(busy = true, error = null) }
             try {
                 val resolver = getApplication<Application>().contentResolver
-                // A cópia no destino é uma gravação deste cofre: leva a geração seguinte, como no desktop.
-                val stamped = repository.stamp(repository.vault)
-                val file = repository.seal(stamped.vault)
-                repository.verifySaved(file, stamped.vault)
                 withContext(Dispatchers.IO) {
                     runCatching {
                         resolver.takePersistableUriPermission(
@@ -1117,13 +1113,22 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                val back = withContext(Dispatchers.IO) { writeDocument(resolver, target, file) }
-                    ?: throw IOException(str(R.string.err_file_not_found))
-                // Relido do destino: abre com a chave atual e é exatamente o cofre carimbado.
-                repository.verifySaved(back, stamped.vault)
-                repository.commitWrite(stamped)
-
+                // A cópia no destino é uma gravação deste cofre: leva a geração seguinte, como no desktop, sob o lock
+                // das gravações (carimbar, gravar, conferir e adotar juntos; o destino passa a ser o arquivo conhecido).
                 val newUri = target.toString()
+                withContext(Dispatchers.IO) {
+                    saver.exclusive {
+                        val stamped = repository.stamp(repository.vault)
+                        val file = repository.seal(stamped.vault)
+                        repository.verifySaved(file, stamped.vault)
+                        val back = writeDocument(resolver, target, file) ?: throw IOException(str(R.string.err_file_not_found))
+                        // Relido do destino: abre com a chave atual e é exatamente o cofre carimbado.
+                        repository.verifySaved(back, stamped.vault)
+                        repository.commitWrite(stamped)
+                        session.load(newUri, back)
+                    }
+                }
+
                 val newName = displayName(resolver, target)
                 val oldName = _state.value.vaultName ?: RecentVaults.fallbackName(oldUri)
                 biometricKeys[oldUri]?.let { hex ->
@@ -1133,9 +1138,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 // O arquivo antigo vira só cópia de segurança: sai da lista para não ser aberto por engano.
                 settings.forgetRecentVault(oldUri)
                 settings.touchRecentVault(newUri, newName)
-                session.load(newUri, back)
                 publishLoaded()
-                _state.update { it.copy(vaultUri = newUri, vaultName = newName, busy = false) }
+                syncAutofillCache(repository.vault)
+                _state.update { it.copy(vault = repository.vault, vaultUri = newUri, vaultName = newName, busy = false) }
                 settings.setVaultUri(newUri)
                 _state.update {
                     it.copy(notice = str(R.string.sync_move_done, newName ?: newUri, describeLocation(oldName, oldUri)))
@@ -1235,40 +1240,31 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(syncPending = null) }
         viewModelScope.launch(Dispatchers.Default) {
             _state.update { it.copy(busy = true, error = null) }
-            val mergedJson = JSONObject(merged.toJson())
-            // As duas cópias recebem a MESMA gravação (mesma geração), como no desktop: a do cofre atual, ou, se ele
-            // não muda, uma carimbada só para a outra.
-            var written: Vault? = null
-            try {
-                if (!JsonEq.same(mergedJson, JSONObject(repository.vault.toJson()))) {
-                    repository.replace(merged)
-                    written = persistAndCommit(merged, notice = null)
+            // As duas cópias recebem a MESMA gravação (uma geração só), sempre as duas, como o `sync_apply` do desktop:
+            // o `VaultSaver` grava a atual (conferida) e depois a outra, sob o lock das gravações.
+            val written = try {
+                val uri = _state.value.vaultUri ?: throw IOException(str(R.string.err_no_file))
+                val resolver = getApplication<Application>().contentResolver
+                withContext(Dispatchers.IO) {
+                    saver.saveSync(merged, ResolverDocument(resolver, Uri.parse(uri)), other, ResolverDocument(resolver, otherUri))
                 }
             } catch (e: Exception) {
                 clearSync()
                 failSave(e, R.string.op_sync)
                 return@launch
             }
-            val otherProblem = if (JsonEq.same(mergedJson, JSONObject(other.vault.toJson()))) {
-                null
-            } else {
-                try {
-                    val toOther = written ?: repository.stamp(merged).vault
-                    val blob = repository.sealFor(other, toOther)
-                    val back = withContext(Dispatchers.IO) {
-                        writeDocument(getApplication<Application>().contentResolver, otherUri, blob)
-                    }
-                    if (back == null || !repository.verifyFor(other, back, toOther)) str(R.string.err_write_unrecoverable) else null
-                } catch (e: Exception) {
-                    e.message?.takeIf { it.isNotBlank() } ?: describeCause(e)
-                }
+            syncAutofillCache(written.vault)
+            val otherProblem = when (val problem = written.otherProblem) {
+                null -> null
+                is VaultSaver.SaveFailure.Unrecoverable -> str(R.string.err_write_unrecoverable)
+                else -> problem.message?.takeIf { it.isNotBlank() } ?: describeCause(problem)
             }
             clearSync()
             _state.update {
                 if (otherProblem == null) {
-                    it.copy(busy = false, notice = str(R.string.sync_done, name))
+                    it.copy(vault = written.vault, busy = false, notice = str(R.string.sync_done, name))
                 } else {
-                    it.copy(busy = false, error = str(R.string.sync_other_failed, name, otherProblem))
+                    it.copy(vault = written.vault, busy = false, error = str(R.string.sync_other_failed, name, otherProblem))
                 }
             }
         }

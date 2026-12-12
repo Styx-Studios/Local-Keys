@@ -15,6 +15,16 @@ import java.io.IOException
  */
 class VaultSaver(private val repository: VaultRepository) {
 
+    /**
+     * Uma gravação do cofre por vez: carimbar, cifrar, gravar e adotar (com a base nova) andam juntos. Sem isso, dois
+     * saves ao mesmo tempo partiriam da mesma base e sairiam com a mesma `rev` e o mesmo `parent` (cópias irmãs). O
+     * save, a sincronização e o mover para outro lugar passam todos por aqui ([exclusive]).
+     */
+    private val lock = Any()
+
+    /** Roda [block] com o lock das gravações (reentrante: um save dentro dele não trava). */
+    fun <T> exclusive(block: () -> T): T = synchronized(lock, block)
+
     /** O último conteúdo CONHECIDO do documento (o que este app gravou/leu): detecta mudança externa antes de gravar. */
     @Volatile
     var known: ByteArray? = null
@@ -51,12 +61,43 @@ class VaultSaver(private val repository: VaultRepository) {
      *
      * @throws SaveFailure quando o arquivo não pode ser gravado/conferido — e aí nada é adotado.
      */
-    fun saveAndCommit(expected: Vault, document: DocumentIo, force: Boolean = false): Vault {
+    fun saveAndCommit(expected: Vault, document: DocumentIo, force: Boolean = false): Vault = exclusive {
         val stamped = repository.stamp(expected)
         val file = repository.seal(stamped.vault)
         repository.verifySaved(file, stamped.vault) // nunca grava um blob que não reabriria
         write(file, stamped.vault, document, force)
-        return repository.commitWrite(stamped)
+        repository.commitWrite(stamped)
+    }
+
+    /** O resultado da sincronização: o cofre adotado e, se a outra cópia não foi gravada, o porquê. */
+    class SyncWrite(val vault: Vault, val otherProblem: Throwable?)
+
+    /**
+     * Grava o resultado da sincronização NAS DUAS cópias com a MESMA geração (carimbada uma vez), como o `sync_apply`
+     * do desktop: o cofre atual com a conferência de sempre (falhou: nada é adotado e a outra não é tocada) e depois
+     * a outra cópia, cifrada com a chave dela, relida e conferida. A falha da outra não desfaz a atual: volta em
+     * [SyncWrite.otherProblem].
+     *
+     * @throws SaveFailure quando o cofre atual não pode ser gravado/conferido.
+     */
+    fun saveSync(
+        expected: Vault,
+        document: DocumentIo,
+        other: VaultRepository.OtherCopy,
+        otherDocument: DocumentIo,
+    ): SyncWrite = exclusive {
+        val stamped = repository.stamp(expected)
+        val file = repository.seal(stamped.vault)
+        repository.verifySaved(file, stamped.vault)
+        write(file, stamped.vault, document)
+        val vault = repository.commitWrite(stamped)
+        val problem = try {
+            val back = DocumentWriter.write(otherDocument, repository.sealFor(other, stamped.vault))
+            if (back == null || !repository.verifyFor(other, back, stamped.vault)) SaveFailure.Unrecoverable else null
+        } catch (e: Exception) {
+            e
+        }
+        SyncWrite(vault, problem)
     }
 
     /**

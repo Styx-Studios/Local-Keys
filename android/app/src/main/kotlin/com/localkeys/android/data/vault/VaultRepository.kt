@@ -14,15 +14,24 @@ import com.localkeys.android.ffi.VaultGeneration
  * A **master password nunca é retida**; salvar usa `SessionKey.seal`, que sorteia
  * um nonce novo e recifra com a mesma chave.
  */
-class VaultRepository(private val crypto: TkeysCrypto) {
+class VaultRepository(
+    private val crypto: TkeysCrypto,
+    /** O carimbo da geração (a ponte); os testes trocam por um que falha. */
+    private val stamper: (ByteArray, VaultGeneration?) -> VaultGeneration = ::stampGeneration,
+) {
 
+    @Volatile
     private var session: SessionKey? = null
+
+    // Lidos e trocados fora do lock das gravações (a edição na memória, a tela): `@Volatile` para a outra thread ver.
+    @Volatile
     private var current: Vault? = null
 
     /**
      * A geração da última versão lida do arquivo ou gravada nele (a base, como a do desktop): a próxima gravação
      * leva `parent` = o `revId` dela e `parentDigest` = o conteúdo dela. `null` = não se sabe (sem `parent`).
      */
+    @Volatile
     private var base: VaultGeneration? = null
 
     /** Está destrancado? (sessão viva + vault em memória) */
@@ -89,10 +98,10 @@ class VaultRepository(private val crypto: TkeysCrypto) {
     /**
      * Carimba [vault] para gravar no arquivo deste cofre, como toda gravação do desktop: `rev` + 1, `revId` novo,
      * `parent`/`parentDigest` da base e o `digest` do conteúdo (`docs/sync-merge.md`). Nada é adotado: depois da
-     * gravação conferida, o chamador chama [commitWrite].
+     * gravação conferida, o chamador chama [commitWrite]. Carimbar, gravar e adotar andam sob o lock do [VaultSaver].
      */
     fun stamp(vault: Vault): Stamped {
-        val generation = stampGeneration(vault.toJson().toByteArray(), base)
+        val generation = stamper(vault.toJson().toByteArray(), base)
         return Stamped(vault.withGeneration(generation), generation)
     }
 

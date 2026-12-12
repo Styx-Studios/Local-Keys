@@ -54,6 +54,12 @@ fun Vault.keepingHighestRev(other: ULong?): Vault {
     return copy(extra = Extra(root.toString()))
 }
 
-/** A `rev` como número JSON: `Long` enquanto cabe; acima disso (o teto de 64 bits sem sinal), inteiro grande. */
+/**
+ * A `rev` como número JSON: `Long` enquanto cabe; acima disso (até o teto de 64 bits sem sinal), inteiro grande.
+ * Limite conhecido: o `org.json` do Android relê um inteiro acima de 2^63 - 1 como `Double`, então, na memória, uma
+ * `rev` dessas vira "sem rev" ([revOf]): a sincronização manual não a conta. O carimbo não perde nada (a base é lida
+ * pelo núcleo, do texto do arquivo, e a `rev` gravada é a do núcleo). Só acontece perto do teto, que nenhuma sequência
+ * real de gravações alcança.
+ */
 private fun revJson(rev: ULong): Any = if (rev <= Long.MAX_VALUE.toULong()) rev.toLong() else BigInteger(rev.toString())
 
