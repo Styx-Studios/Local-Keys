@@ -11,6 +11,7 @@ pub mod card;
 pub mod change_kind;
 pub mod cpf;
 pub mod crypto;
+pub mod disk_merge;
 pub mod export;
 pub mod filters;
 pub mod generator;

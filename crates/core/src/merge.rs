@@ -151,10 +151,12 @@ pub fn merge(current: &Value, other: &Value) -> MergeResult {
 
     // O cofre juntado: o atual com `items` e `folders` novos — o resto (versão, chaves desconhecidas)
     // fica do atual.
-    let mut vault = current.clone();
-    vault["items"] = Value::Array(merged);
-    vault["folders"] = Value::Array(folders);
-    MergeResult { vault, summary: s }
+    // A current vault that is not an object (never one the app opened) becomes an object here: indexing it
+    // for writing would panic, and the release build aborts on panic in the middle of a save.
+    let mut root = current.as_object().cloned().unwrap_or_default();
+    root.insert("items".into(), Value::Array(merged));
+    root.insert("folders".into(), Value::Array(folders));
+    MergeResult { vault: Value::Object(root), summary: s }
 }
 
 /// Os itens com `id` do cofre, na ordem dele (conhecidos ou não: a regra é a mesma, pelo JSON).
@@ -184,6 +186,18 @@ pub fn json_same(a: &Value, b: &Value) -> bool {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    /// A current vault that is not an object (a damaged JSON in memory) does not abort the process: the
+    /// release build aborts on panic, and the merge runs on the save path.
+    #[test]
+    fn a_current_vault_that_is_not_an_object_does_not_panic() {
+        let other = serde_json::json!({"items": [{"id": "a", "updatedAt": 1}], "folders": []});
+        for current in [serde_json::json!([1, 2]), serde_json::json!("text"), Value::Null] {
+            let result = merge(&current, &other);
+            assert_eq!(result.vault["items"].as_array().map(Vec::len), Some(1), "{current}");
+            assert!(result.vault["folders"].is_array(), "{current}");
+        }
+    }
 
     /// O diretório dos casos comuns (os mesmos que o Android roda; ver `VaultMergeTest.kt`).
     fn cases_dir() -> PathBuf {

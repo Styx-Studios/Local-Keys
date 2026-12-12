@@ -208,18 +208,21 @@ fn parse_header(file: &[u8]) -> Result<(KdfParams, [u8; SALT_LEN], [u8; NONCE_LE
     if file[7] != KDF_ARGON2ID {
         return Err(CryptoError::BadFormat);
     }
-    let params = KdfParams {
-        m_cost: u32::from_le_bytes(file[8..12].try_into().unwrap()),
-        t_cost: u32::from_le_bytes(file[12..16].try_into().unwrap()),
-        p_cost: u32::from_le_bytes(file[16..20].try_into().unwrap()),
-    };
+    // The length was checked above, but a slice that does not fit is a format error, never a panic: the
+    // release build aborts on panic, and this runs on the save path (the version on disk is opened there).
+    let params = KdfParams { m_cost: le_u32(file, 8)?, t_cost: le_u32(file, 12)?, p_cost: le_u32(file, 16)? };
     // A header asking for absurd costs is not a vault this app wrote (see `MAX_M_COST`).
     if !within_ceiling(params) {
         return Err(CryptoError::BadFormat);
     }
-    let salt: [u8; SALT_LEN] = file[20..36].try_into().unwrap();
-    let nonce: [u8; NONCE_LEN] = file[36..60].try_into().unwrap();
+    let salt: [u8; SALT_LEN] = file.get(20..36).and_then(|bytes| bytes.try_into().ok()).ok_or(CryptoError::BadFormat)?;
+    let nonce: [u8; NONCE_LEN] = file.get(36..60).and_then(|bytes| bytes.try_into().ok()).ok_or(CryptoError::BadFormat)?;
     Ok((params, salt, nonce))
+}
+
+/// The little-endian `u32` at `at` in the header.
+fn le_u32(file: &[u8], at: usize) -> Result<u32, CryptoError> {
+    file.get(at..at + 4).and_then(|bytes| bytes.try_into().ok()).map(u32::from_le_bytes).ok_or(CryptoError::BadFormat)
 }
 
 /// Decifra um `.tkeys` com a **chave bruta** (sem re-rodar o Argon2) — usado pelo
@@ -279,24 +282,7 @@ pub fn test_session() -> SessionKey {
 /// plaintext (`Zeroizing`, apagado ao sair de escopo) e a `SessionKey` para salvar
 /// depois. Falha **genérica** em senha errada OU adulteração (não distingue).
 pub fn open_vault(password: &str, file: &[u8]) -> Result<(Zeroizing<Vec<u8>>, SessionKey), CryptoError> {
-    if file.len() < HEADER_LEN || file[0..6] != MAGIC {
-        return Err(CryptoError::BadFormat);
-    }
-    let version = file[6];
-    if version != FORMAT_VERSION {
-        return Err(CryptoError::UnsupportedVersion(version));
-    }
-    let kdf_id = file[7];
-    if kdf_id != KDF_ARGON2ID {
-        return Err(CryptoError::BadFormat);
-    }
-    let params = KdfParams {
-        m_cost: u32::from_le_bytes(file[8..12].try_into().unwrap()),
-        t_cost: u32::from_le_bytes(file[12..16].try_into().unwrap()),
-        p_cost: u32::from_le_bytes(file[16..20].try_into().unwrap()),
-    };
-    let salt: [u8; SALT_LEN] = file[20..36].try_into().unwrap();
-    let nonce: [u8; NONCE_LEN] = file[36..60].try_into().unwrap();
+    let (params, salt, nonce) = parse_header(file)?;
 
     // O header como está no arquivo é o AAD — qualquer bit trocado no header
     // (params, salt, nonce) quebra a autenticação abaixo.
@@ -328,11 +314,7 @@ pub fn read_kdf_params(file: &[u8]) -> Result<KdfParams, CryptoError> {
     if file.len() < HEADER_LEN || file[0..6] != MAGIC {
         return Err(CryptoError::BadFormat);
     }
-    Ok(KdfParams {
-        m_cost: u32::from_le_bytes(file[8..12].try_into().unwrap()),
-        t_cost: u32::from_le_bytes(file[12..16].try_into().unwrap()),
-        p_cost: u32::from_le_bytes(file[16..20].try_into().unwrap()),
-    })
+    Ok(KdfParams { m_cost: le_u32(file, 8)?, t_cost: le_u32(file, 12)?, p_cost: le_u32(file, 16)? })
 }
 
 #[cfg(test)]
