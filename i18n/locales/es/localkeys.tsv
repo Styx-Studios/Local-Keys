@@ -256,7 +256,7 @@
 	Merge another vault	Juntar otra bóveda
 	Open the other vault	Abrir la otra bóveda
 	enter the other vault's password	indica la contraseña de la otra bóveda
-	the other vault is the vault in use	la otra bóveda es la bóveda en uso
+	That file is the vault already open. Choose a different vault.	Ese archivo es la bóveda que ya está abierta. Elige otra bóveda.
 	the other vault is not a .tkeys vault	la otra bóveda no es una bóveda .tkeys
 	the other vault uses a newer format version	la otra bóveda usa una versión de formato más reciente
 	the other vault is not a valid vault	la otra bóveda no es una bóveda válida
@@ -311,7 +311,7 @@ filter	All	Todos
 	the other copy is not a valid vault	la otra copia no es una bóveda válida
 	could not write to the other copy	no se pudo escribir en la otra copia
 	could not write the copy	no se pudo escribir la copia
-	the other copy is the vault in use	la otra copia es la bóveda en uso
+	That file is the vault already open. Choose a different copy.	Ese archivo es la bóveda que ya está abierta. Elige otra copia.
 	Item list	Lista de elementos
 	the master password was not changed: the vault could not be saved	la contraseña maestra no se cambió: no se pudo guardar la bóveda
 	the master password is being changed; try again in a moment	se está cambiando la contraseña maestra; inténtalo de nuevo en un momento

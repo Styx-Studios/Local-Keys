@@ -256,7 +256,7 @@
 	Merge another vault	Juntar outro cofre
 	Open the other vault	Abrir o outro cofre
 	enter the other vault's password	informe a senha do outro cofre
-	the other vault is the vault in use	o outro cofre é o cofre em uso
+	That file is the vault already open. Choose a different vault.	Esse arquivo é o cofre que já está aberto. Escolha outro cofre.
 	the other vault is not a .tkeys vault	o outro cofre não é um cofre .tkeys
 	the other vault uses a newer format version	o outro cofre usa uma versão de formato mais nova
 	the other vault is not a valid vault	o outro cofre não é um cofre válido
@@ -311,7 +311,7 @@ filter	All	Todos
 	the other copy is not a valid vault	a outra cópia não é um cofre válido
 	could not write to the other copy	não deu para gravar na outra cópia
 	could not write the copy	não deu para gravar a cópia
-	the other copy is the vault in use	a outra cópia é o cofre em uso
+	That file is the vault already open. Choose a different copy.	Esse arquivo é o cofre que já está aberto. Escolha outra cópia.
 	Item list	Lista de itens
 	the master password was not changed: the vault could not be saved	a senha-mestra não foi trocada: não deu para salvar o cofre
 	the master password is being changed; try again in a moment	a senha-mestra está sendo trocada; tente de novo em um instante

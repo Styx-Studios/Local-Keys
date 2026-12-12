@@ -2846,7 +2846,7 @@ fn sync_edges_wrong_password_same_file_and_identical_copy() {
     app.err = None;
     let em_uso = app.path.trim().to_string();
     app.sync_with_other(&em_uso);
-    assert!(app.err.as_deref().is_some_and(|e| e.contains("vault in use")), "{:?}", app.err);
+    assert!(app.err.as_deref().is_some_and(|e| e.contains("the vault already open. Choose a different copy.")), "{:?}", app.err);
 
     // Cópia idêntica: o resumo diz que não há nada a fazer (e só oferece fechar).
     let copia = dir.join("copia.tkeys");
@@ -4213,7 +4213,7 @@ fn sync_refuses_the_vault_in_use_written_another_way() {
 
     app.sync_with_other(&format!("{}/./a.tkeys", dir.display()));
 
-    assert!(app.err.as_deref().is_some_and(|e| e.contains("vault in use")), "{:?}", app.err);
+    assert!(app.err.as_deref().is_some_and(|e| e.contains("the vault already open. Choose a different copy.")), "{:?}", app.err);
     assert!(!app.sync_open, "nada de resumo para o próprio arquivo");
 }
 
@@ -4384,7 +4384,7 @@ fn merging_the_vault_in_use_by_another_path_is_refused() {
     harness.run_steps(2);
 
     let err = harness.state().err.clone().expect("a recusa em claro");
-    assert!(err.contains("the other vault is the vault in use"), "{err}");
+    assert!(err.contains("the vault already open. Choose a different vault."), "{err}");
     assert!(harness.state().job_label.is_none(), "nada roda quando o outro é o próprio cofre");
     assert!(harness.state().merge_plan.is_none());
 }

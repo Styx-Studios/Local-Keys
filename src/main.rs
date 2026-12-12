@@ -2622,7 +2622,7 @@ impl KeysApp {
     fn sync_with_other(&mut self, caminho: &str) {
         let Some(session) = self.session.as_ref() else { return };
         if same_path(caminho, self.path.trim()) {
-            self.err = Some(tr("the other copy is the vault in use").to_string());
+            self.err = Some(tr("That file is the vault already open. Choose a different copy.").to_string());
             return;
         }
         let file = match std::fs::read(caminho) {
@@ -2714,7 +2714,7 @@ impl KeysApp {
             return;
         }
         if same_path(path, self.path.trim()) {
-            self.err = Some(tr("the other vault is the vault in use").to_string());
+            self.err = Some(tr("That file is the vault already open. Choose a different vault.").to_string());
             return;
         }
         let Some(session) = self.session.as_ref() else {
