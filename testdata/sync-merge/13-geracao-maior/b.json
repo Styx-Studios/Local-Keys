@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "rev": 7,
+  "revId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb7",
+  "parent": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb6",
+  "folders": [],
+  "items": [
+    {"id": "i1", "kind": "login", "name": "i1", "favorite": false, "folderId": null, "notes": "", "createdAt": 1000, "updatedAt": 1000, "deletedAt": null, "login": {"username": "joao", "password": "x", "uris": [], "totp": ""}},
+    {"id": "i2", "kind": "login", "name": "i2", "favorite": false, "folderId": null, "notes": "", "createdAt": 2000, "updatedAt": 2000, "deletedAt": null, "login": {"username": "ana", "password": "y", "uris": [], "totp": ""}}
+  ]
+}

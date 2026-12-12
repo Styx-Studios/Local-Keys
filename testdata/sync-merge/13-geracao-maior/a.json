@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "rev": 3,
+  "revId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3",
+  "parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+  "folders": [],
+  "items": [
+    {"id": "i1", "kind": "login", "name": "i1", "favorite": false, "folderId": null, "notes": "", "createdAt": 1000, "updatedAt": 1000, "deletedAt": null, "login": {"username": "joao", "password": "x", "uris": [], "totp": ""}}
+  ]
+}

@@ -53,8 +53,8 @@ changing anything:** the rules below are the summary, not the whole.
   conservative writes (`vault.rs`), importers, export, TOTP and generator. Keys for Android uses it through UniFFI
   (`crates/ffi`); no UI or i18n goes in here.
 - `crates/ffi` — `localkeys-ffi`, the UniFFI bridge from the core to Kotlin (today: the `.tkeys` format, the crypto, the save
-  session, converting an item's type, the trash/folder batch, the new vault from a selection and
-  merging another vault). **Its own workspace** (outside the desktop's `Cargo.lock` and `cargo-deny`: UniFFI is MPL-2.0 and only goes
+  session, converting an item's type, the trash/folder batch, the new vault from a selection,
+  merging another vault and the generation each write stamps on the root). **Its own workspace** (outside the desktop's `Cargo.lock` and `cargo-deny`: UniFFI is MPL-2.0 and only goes
   into the Android `.so`). Gradle builds it on its own (`cargoBuildHost`, `generateUniffi`, `cargoNdk` in
   `android/app/build.gradle.kts`); it needs Rust with the `*-linux-android` targets, `cargo install cargo-ndk` and the NDK.
   The Kotlin bindings and the `.so` files stay out of git. `cargo test` in that folder tests the bridge.

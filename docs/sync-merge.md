@@ -19,7 +19,8 @@ tipo novo. Os casos de teste comuns aos dois lados estão em `testdata/sync-merg
 7. **Pastas**: união por `id`. Pasta dos dois lados → fica a do atual (nome e chaves). As pastas não têm
    `updatedAt`.
 8. **Nível do cofre** (`version` e chaves desconhecidas fora de `folders`/`items`) → os do atual, salvo a geração
-   `rev` (abaixo): o resultado fica com a maior das duas, e ganha `revId` e `parent` novos quando é gravado.
+   `rev` (abaixo): o resultado fica com a maior das duas (caso `13-geracao-maior`), e ganha `revId`, `parent`,
+   `parentDigest` e `digest` novos quando é gravado.
 9. **Ordem**: itens do atual na ordem dele (com o vencedor no lugar), depois os que só existiam na outra cópia,
    na ordem dela; idem para pastas. A comparação dos testes é por `id` e não depende da ordem.
 10. O resultado é gravado **nas duas cópias**; as duas passam a ser iguais.
@@ -56,13 +57,20 @@ do fechar, do trancar e o que precede a troca da senha mestra.
     (`disk_merge::Base::content_digest`).
 
   A sincronização manual fica com a maior `rev` das duas cópias antes disso; a junção com o disco, com a maior vista.
-  A troca de senha regrava o arquivo como estava (os campos não mudam). O Android ainda não escreve os campos: ele
-  preserva as chaves da raiz que não conhece (`Extra.unknownKeys` em `Vault.kt`) e grava os cinco como leu; versões
-  antigas do desktop também. **Quando o Android passar a escrevê-los** (backlog do dev-notes), ele deve gravar os
-  cinco como o desktop: o `digest` recalculado da mesma forma sobre o conteúdo que grava, e o `parentDigest` sobre o
-  conteúdo da versão que leu.
+  A troca de senha regrava o arquivo como estava (os campos não mudam).
+
+  **O Android grava os cinco como o desktop**, pelo mesmo código: a ponte (`read_generation` e `stamp_generation` em
+  `crates/ffi`, sobre `crates/core/src/generation_json.rs`) roda o `Base::of`, o `stamp` e o `seal_digest` do núcleo
+  sobre o JSON que o Android lê e grava. A base dele é a última versão lida ou gravada (`VaultRepository`); toda
+  gravação do cofre aberto (o save conferido do `VaultSaver`, a sincronização, que grava a mesma geração nas duas
+  cópias, e o mover para outro lugar) carimba a raiz. O cofre novo sai sem os campos, como no desktop. O vetor comum
+  `testdata/generation/` (o mesmo cofre como o desktop grava e como o Android grava, com os padrões dele) tem o mesmo
+  `digest` nos dois lados (`generation_json.rs` e `VaultGenerationTest.kt`). O Android até a 0.17.7 e versões
+  antigas do desktop não escrevem os campos: preservam as chaves da raiz que não conhecem e gravam os cinco como
+  leram.
 - **Escrita fiel ou regravada.** Ao ler qualquer versão, o desktop compara o `digest` gravado com o do conteúdo: bate,
-  é uma escrita fiel do desktop; não bate, foi regravada por quem preserva a raiz sem recalcular (o Android, hoje).
+  é uma escrita fiel (do desktop ou do Android atual); não bate, foi regravada por quem preserva a raiz sem recalcular
+  (um Android até a 0.17.7).
 - **A cadeia.** Depois de uma junção, a base passa a ser a versão encontrada no disco; a gravação seguinte leva
   `parent` = o `revId` dela e `parentDigest` = o conteúdo dela. Assim, quem leu a versão do disco vê a gravação como
   descendente exata. O `parentDigest` existe porque a regravação do Android guarda o `revId` do original: sem ele, uma
@@ -116,10 +124,10 @@ outra cópia: `toOther` (itens que só existiam aqui ou aqui eram mais novos, in
   (conflito). Renomear pasta: fica o nome do atual.
 - **Cópia mais velha ou irmã no disco, na junção automática do save.** Fora dos casos provados pelos ids, vale a
   heurística, com os limites dela:
-  - Como o Android não escreve os campos, uma edição dele feita sobre uma cópia que o desktop já tinha passado à
+  - Como o Android até a 0.17.7 não escreve os campos, uma edição dele feita sobre uma cópia que o desktop já tinha passado à
     frente (`rev` menor) é lida como cópia mais velha: a junção não aplica exclusões vindas dele (o que ele apagou
     volta), mas as edições com hora entram pela regra de tempo.
-  - Dois Androids que gravaram por cima da mesma versão deixam o mesmo `revId` e dois `digest` que não batem: o
+  - Dois Androids até a 0.17.7 que gravaram por cima da mesma versão deixam o mesmo `revId` e dois `digest` que não batem: o
     desktop que leu a versão de um deles e encontra a do outro cai na heurística.
   - Uma cópia irmã com `rev` maior cujo `parent` não é a base (gravada à parte e depois regravada) que só não tem
     os itens adicionados aqui, ou só difere por lixeira, favorito e outras mudanças sem hora, não se distingue de uma

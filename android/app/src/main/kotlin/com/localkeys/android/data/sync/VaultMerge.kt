@@ -4,6 +4,8 @@ import com.localkeys.android.data.vault.Extra
 import com.localkeys.android.data.vault.Folder
 import com.localkeys.android.data.vault.Item
 import com.localkeys.android.data.vault.Vault
+import com.localkeys.android.data.vault.keepingHighestRev
+import com.localkeys.android.data.vault.rev
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,8 +16,8 @@ import org.json.JSONObject
  * Resumo: itens por `id`; de um lado só, ficam; dos dois, ganha o de maior **tempo efetivo**
  * (`updatedAt`, `deletedAt` do item e dos anexos — mandar para a lixeira não mexe no `updatedAt`); empate com
  * conteúdo diferente = fica o do cofre atual e conta como conflito. Pastas: união por `id`, nome do atual.
- * Tipos desconhecidos seguem a mesma regra. O que é do cofre (versão, chaves desconhecidas) fica o do atual.
- * Nada de chave nova: o formato não muda.
+ * Tipos desconhecidos seguem a mesma regra. O que é do cofre (versão, chaves desconhecidas) fica o do atual, salvo a
+ * `rev` da geração: a maior das duas.
  */
 object VaultMerge {
 
@@ -106,7 +108,9 @@ object VaultMerge {
         val items = mutableListOf<Item>()
         val others = mutableListOf<Extra>()
         merged.forEach { e -> if (e.item != null) items += e.item else others += Extra(e.json.toString()) }
-        val vault = current.copy(folders = folders, items = items, otherItems = others)
+        // A raiz é a do atual, salvo a `rev`: fica a maior das duas cópias, para a gravação seguinte (que carimba
+        // `rev` + 1) ser mais nova que as duas — o `generation::keep_highest` do desktop.
+        val vault = current.copy(folders = folders, items = items, otherItems = others).keepingHighestRev(other.rev)
         return Result(vault, s)
     }
 

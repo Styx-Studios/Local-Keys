@@ -67,8 +67,8 @@ class VaultSaverTest {
 
         val committed = saver.saveAndCommit(candidate, document)
 
-        assertEquals("o cofre gravado é o candidato", candidate, committed)
-        assertEquals("a memória foi adotada", candidate, repository.vault)
+        assertEquals("o cofre gravado é o candidato (com a geração nova na raiz)", candidate.withoutGeneration(), committed.withoutGeneration())
+        assertEquals("a memória foi adotada", committed, repository.vault)
         assertTrue("o arquivo mudou", !document.stored!!.contentEquals(before.toJson().toByteArray()))
         val reopened = Vault.parse(String(crypto.openVault(password, document.stored!!).plaintext))
         assertEquals("o arquivo tem o lote", now, reopened.items.first { it.id == "a" }.deletedAt)
@@ -97,9 +97,10 @@ class VaultSaverTest {
         val candidate = repository.trashSelected(listOf("a"), now).vault
         document.stored = byteArrayOf(9, 9, 9)
 
-        saver.saveAndCommit(candidate, document, force = true)
+        val committed = saver.saveAndCommit(candidate, document, force = true)
 
-        assertEquals("o cofre foi adotado", candidate, repository.vault)
+        assertEquals("o cofre foi adotado", committed, repository.vault)
+        assertEquals("o adotado é o candidato", candidate.withoutGeneration(), committed.withoutGeneration())
         assertArrayEquals("o arquivo ficou com o candidato", document.stored, saver.known)
         val reopened = Vault.parse(String(crypto.openVault(password, document.stored!!).plaintext))
         assertEquals("o arquivo tem o lote", now, reopened.items.first { it.id == "a" }.deletedAt)
@@ -170,9 +171,16 @@ class VaultSaverTest {
 
         val committed = saver.saveAndCommit(updated, document)
 
-        assertEquals(updated, committed)
-        assertEquals(updated, repository.vault)
+        assertEquals(updated.withoutGeneration(), committed.withoutGeneration())
+        assertEquals(committed, repository.vault)
         val reopened = Vault.parse(String(crypto.openVault(password, document.stored!!).plaintext))
         assertTrue("o arquivo tem a edição", reopened.items.first { it.id == "a" }.favorite)
     }
+}
+
+/** O cofre sem a geração da raiz (`rev`, `revId`, `parent`, `parentDigest`, `digest`): o conteúdo que a edição mudou. */
+internal fun Vault.withoutGeneration(): Vault {
+    val root = extra.base()
+    listOf("rev", "revId", "parent", "parentDigest", "digest").forEach { root.remove(it) }
+    return copy(extra = if (root.length() == 0) Extra.NONE else Extra(root.toString()))
 }

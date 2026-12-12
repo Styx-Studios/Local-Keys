@@ -4,6 +4,9 @@ import com.localkeys.android.data.crypto.OpenedVault
 import com.localkeys.android.data.crypto.SessionKey
 import com.localkeys.android.data.crypto.TkeysCrypto
 import com.localkeys.android.data.crypto.TkeysError
+import com.localkeys.android.data.crypto.readGeneration
+import com.localkeys.android.data.crypto.stampGeneration
+import com.localkeys.android.ffi.VaultGeneration
 
 /**
  * Estado vivo do vault na memória — espelho do `AppState` do desktop (`lib.rs`):
@@ -15,6 +18,12 @@ class VaultRepository(private val crypto: TkeysCrypto) {
 
     private var session: SessionKey? = null
     private var current: Vault? = null
+
+    /**
+     * A geração da última versão lida do arquivo ou gravada nele (a base, como a do desktop): a próxima gravação
+     * leva `parent` = o `revId` dela e `parentDigest` = o conteúdo dela. `null` = não se sabe (sem `parent`).
+     */
+    private var base: VaultGeneration? = null
 
     /** Está destrancado? (sessão viva + vault em memória) */
     val isUnlocked: Boolean get() = current != null
@@ -49,16 +58,53 @@ class VaultRepository(private val crypto: TkeysCrypto) {
         }
         session = opened.session
         current = vault
+        base = generationOf(opened.plaintext)
         return vault
+    }
+
+    /**
+     * A geração de uma versão lida. O `org.json` aceita textos que o leitor do núcleo recusa (aspas simples, chave
+     * sem aspas): aí a versão não tem base conhecida e a próxima gravação sai sem `parent`, como um cofre novo.
+     */
+    private fun generationOf(plaintext: ByteArray): VaultGeneration? = try {
+        readGeneration(plaintext)
+    } catch (e: TkeysError.Corrupted) {
+        null
     }
 
     /** Cria um vault novo e já deixa destrancado. Devolve os bytes cifrados. */
     fun create(vault: Vault, password: String): ByteArray {
-        val created = crypto.createVault(password, vault.toJson().toByteArray())
+        // Como o desktop (`jobs.rs`), o cofre novo sai sem geração; ele é a base da primeira gravação.
+        val plaintext = vault.toJson().toByteArray()
+        val created = crypto.createVault(password, plaintext)
         session = created.session
         current = vault
+        base = generationOf(plaintext)
         return created.file
     }
+
+    /** Um cofre com a geração da próxima gravação na raiz, e essa geração (a base depois que a gravação der certo). */
+    class Stamped(val vault: Vault, val generation: VaultGeneration)
+
+    /**
+     * Carimba [vault] para gravar no arquivo deste cofre, como toda gravação do desktop: `rev` + 1, `revId` novo,
+     * `parent`/`parentDigest` da base e o `digest` do conteúdo (`docs/sync-merge.md`). Nada é adotado: depois da
+     * gravação conferida, o chamador chama [commitWrite].
+     */
+    fun stamp(vault: Vault): Stamped {
+        val generation = stampGeneration(vault.toJson().toByteArray(), base)
+        return Stamped(vault.withGeneration(generation), generation)
+    }
+
+    /** A gravação de [stamped] deu certo: ele passa a ser o cofre em memória e a geração dele, a base. */
+    fun commitWrite(stamped: Stamped): Vault {
+        replace(stamped.vault)
+        base = stamped.generation
+        return stamped.vault
+    }
+
+    /** A base atual (a geração da última versão lida ou gravada); `null` = não se sabe. */
+    val baseGeneration: VaultGeneration? get() = base
 
     /** Recifra o vault atual com um nonce novo (mesmo salt/params). */
     fun save(): ByteArray = seal(vault)
@@ -114,6 +160,7 @@ class VaultRepository(private val crypto: TkeysCrypto) {
             throw TkeysError.Corrupted
         }
         current = vault
+        base = generationOf(plaintext)
         return vault
     }
 
@@ -356,5 +403,6 @@ class VaultRepository(private val crypto: TkeysCrypto) {
     fun lock() {
         session = null
         current = null
+        base = null
     }
 }

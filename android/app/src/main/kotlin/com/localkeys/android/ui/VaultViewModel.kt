@@ -922,16 +922,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      * falha não deixa a memória à frente do disco. As operações de um item só, que já mutam o repositório antes de
      * chamar daqui, continuam como sempre foram.
      */
-    private suspend fun persistAndCommit(updated: Vault, notice: String?, force: Boolean = false) {
+    private suspend fun persistAndCommit(updated: Vault, notice: String?, force: Boolean = false): Vault {
         val uri = _state.value.vaultUri
             ?: throw IOException(str(R.string.err_no_file))
         val resolver = getApplication<Application>().contentResolver
-        // Cifra + grava + confere contra o CANDIDATO + adota: o `VaultSaver` faz a sequência inteira na thread de IO.
-        withContext(Dispatchers.IO) {
+        // Carimba a geração + cifra + grava + confere contra o CANDIDATO + adota: o `VaultSaver` faz a sequência
+        // inteira na thread de IO. O adotado é o candidato com a geração nova na raiz.
+        val written = withContext(Dispatchers.IO) {
             saver.saveAndCommit(updated, ResolverDocument(resolver, Uri.parse(uri)), force)
         }
-        syncAutofillCache(updated)
-        _state.update { it.copy(vault = updated, busy = false, notice = notice) }
+        syncAutofillCache(written)
+        _state.update { it.copy(vault = written, busy = false, notice = notice) }
+        return written
     }
 
     /** Lê os bytes do documento SAF (null se não der pra ler). */
@@ -1103,8 +1105,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(busy = true, error = null) }
             try {
                 val resolver = getApplication<Application>().contentResolver
-                val file = repository.save()
-                repository.verifySaved(file)
+                // A cópia no destino é uma gravação deste cofre: leva a geração seguinte, como no desktop.
+                val stamped = repository.stamp(repository.vault)
+                val file = repository.seal(stamped.vault)
+                repository.verifySaved(file, stamped.vault)
                 withContext(Dispatchers.IO) {
                     runCatching {
                         resolver.takePersistableUriPermission(
@@ -1115,8 +1119,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val back = withContext(Dispatchers.IO) { writeDocument(resolver, target, file) }
                     ?: throw IOException(str(R.string.err_file_not_found))
-                // Relido do destino: abre com a chave atual e é exatamente o cofre aberto.
-                repository.verifySaved(back)
+                // Relido do destino: abre com a chave atual e é exatamente o cofre carimbado.
+                repository.verifySaved(back, stamped.vault)
+                repository.commitWrite(stamped)
 
                 val newUri = target.toString()
                 val newName = displayName(resolver, target)
@@ -1231,10 +1236,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.Default) {
             _state.update { it.copy(busy = true, error = null) }
             val mergedJson = JSONObject(merged.toJson())
+            // As duas cópias recebem a MESMA gravação (mesma geração), como no desktop: a do cofre atual, ou, se ele
+            // não muda, uma carimbada só para a outra.
+            var written: Vault? = null
             try {
                 if (!JsonEq.same(mergedJson, JSONObject(repository.vault.toJson()))) {
                     repository.replace(merged)
-                    persistAndCommit(merged, notice = null)
+                    written = persistAndCommit(merged, notice = null)
                 }
             } catch (e: Exception) {
                 clearSync()
@@ -1245,11 +1253,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 null
             } else {
                 try {
-                    val blob = repository.sealFor(other, merged)
+                    val toOther = written ?: repository.stamp(merged).vault
+                    val blob = repository.sealFor(other, toOther)
                     val back = withContext(Dispatchers.IO) {
                         writeDocument(getApplication<Application>().contentResolver, otherUri, blob)
                     }
-                    if (back == null || !repository.verifyFor(other, back, merged)) str(R.string.err_write_unrecoverable) else null
+                    if (back == null || !repository.verifyFor(other, back, toOther)) str(R.string.err_write_unrecoverable) else null
                 } catch (e: Exception) {
                     e.message?.takeIf { it.isNotBlank() } ?: describeCause(e)
                 }

@@ -51,6 +51,16 @@ class VaultMergeTest {
     }
 
     @Test
+    fun `the result keeps the higher rev of the two copies`() {
+        val at = { rev: Int -> Vault.parse("""{"version":1,"rev":$rev,"revId":"r$rev","folders":[],"items":[]}""") }
+        val forward = JSONObject(VaultMerge.merge(at(3), at(7)).vault.toJson())
+        assertEquals(7, forward.getInt("rev"))
+        assertEquals("o resto da raiz é o do atual", "r3", forward.getString("revId"))
+        assertEquals(7, JSONObject(VaultMerge.merge(at(7), at(3)).vault.toJson()).getInt("rev"))
+        assertTrue("sem rev nas duas, nenhuma", !JSONObject(VaultMerge.merge(Vault.empty(), Vault.empty()).vault.toJson()).has("rev"))
+    }
+
+    @Test
     fun `json equality ignores key order but not array order`() {
         assertTrue(JsonEq.same(JSONObject("""{"a":1,"b":[1,2]}"""), JSONObject("""{"b":[1,2],"a":1}""")))
         assertTrue(!JsonEq.same(JSONObject("""{"b":[1,2]}"""), JSONObject("""{"b":[2,1]}""")))

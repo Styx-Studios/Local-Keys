@@ -4,13 +4,13 @@
 //!
 //! - Every desktop write stores `rev` = the highest known + 1 (saturating), a new `revId`, and `parent` = the
 //!   `revId` of the session's base (the version last read from or written to the file; absent if it had none).
-//! - Keys for Android, and desktop versions before these fields, keep the root's keys they do not know
-//!   (`Extra.unknownKeys` in `Vault.kt`; the desktop's raw JSON): they write the three fields back as they read
-//!   them.
+//! - Keys for Android writes them the same way, through the FFI over this code (`crate::generation_json`). Android
+//!   up to 0.17.7, and desktop versions before these fields, keep the root's keys they do not know
+//!   (`Extra.unknownKeys` in `Vault.kt`; the desktop's raw JSON): they write the fields back as they read them.
 //!
 //! - Next to them the desktop writes `digest`: the SHA-256 of the content it wrote (the fingerprints of the items
 //!   and folders, `disk_merge::Base::content_digest`), and `parentDigest`: the same digest of its base's content
-//!   as it was read. A writer that keeps the root without recomputing it (Android, old desktops) leaves the digest
+//!   as it was read. A writer that keeps the root without recomputing it (old Androids and desktops) leaves the digest
 //!   of the content it read. So any version read tells whether it is a **faithful** desktop write (the digest
 //!   matches its content) or a **rewrite** by such a writer (it does not), and a `parent` says which content the
 //!   write started from: the original X and its rewrite A' share a `revId`, but not a content digest.

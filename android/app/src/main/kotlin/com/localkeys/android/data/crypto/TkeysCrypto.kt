@@ -8,6 +8,7 @@ import com.localkeys.android.ffi.FfiException
 import com.localkeys.android.ffi.FieldLabelsFfi
 import com.localkeys.android.ffi.KdfParamsFfi
 import com.localkeys.android.ffi.Session
+import com.localkeys.android.ffi.VaultGeneration
 import com.localkeys.android.ffi.attachmentBase64Len as ffiAttachmentBase64Len
 import com.localkeys.android.ffi.changeItemKind as ffiChangeItemKind
 import com.localkeys.android.ffi.createVault as ffiCreateVault
@@ -16,6 +17,8 @@ import com.localkeys.android.ffi.moveItems as ffiMoveItems
 import com.localkeys.android.ffi.openVault as ffiOpenVault
 import com.localkeys.android.ffi.openVaultWithKey as ffiOpenVaultWithKey
 import com.localkeys.android.ffi.predictedVaultBytes as ffiPredictedVaultBytes
+import com.localkeys.android.ffi.readGeneration as ffiReadGeneration
+import com.localkeys.android.ffi.stampGeneration as ffiStampGeneration
 import com.localkeys.android.ffi.subsetVault as ffiSubsetVault
 import com.localkeys.android.ffi.trashItems as ffiTrashItems
 import com.localkeys.android.ffi.vaultSizeExceeds as ffiVaultSizeExceeds
@@ -216,6 +219,22 @@ data class MergeOtherResult(
     val foldersMerged: Int,
 )
 
+/**
+ * A geração de uma versão do cofre como foi lida ([plaintext] = o JSON decifrado): `rev`, `revId` e o `digest` do
+ * conteúdo dela (`contentDigest`), pela regra do núcleo. É a base da próxima gravação ([stampGeneration]).
+ * Texto que não é cofre: [TkeysError.Corrupted].
+ */
+fun readGeneration(plaintext: ByteArray): VaultGeneration = translating { ffiReadGeneration(plaintext) }
+
+/**
+ * A geração da próxima gravação do cofre [vaultJson] a partir da [base] (a última versão lida ou gravada; `null` se
+ * não se sabe), pelo MESMO código do desktop: `rev` = a maior entre a da base e a do próprio cofre, mais um (sem
+ * estourar), `revId` novo (128 bits aleatórios), `parent`/`parentDigest` = o `revId` e o conteúdo da base (ausentes
+ * sem base) e `digest` = o conteúdo de [vaultJson]. Quem grava põe os campos na raiz ([com.localkeys.android.data.vault.withGeneration]).
+ */
+fun stampGeneration(vaultJson: ByteArray, base: VaultGeneration?): VaultGeneration =
+    translating { ffiStampGeneration(vaultJson, base) }
+
 /** O lote só atravessa a ponte com os itens selecionados; o resultado volta como lista de [Item]. */
 private inline fun batchItems(items: List<Item>, bridge: (itemsJson: String) -> String): List<Item> {
     val json = JSONArray(items.map { it.toJson() }).toString()
@@ -237,5 +256,6 @@ private inline fun <T> translating(block: () -> T): T = try {
         is FfiException.InvalidItems -> TkeysError.InvalidItems(e.reason)
         is FfiException.CannotExport -> TkeysError.CannotExport(e.reason)
         is FfiException.CannotMerge -> TkeysError.CannotMerge(e.reason)
+        is FfiException.NotAVault -> TkeysError.Corrupted
     }
 }

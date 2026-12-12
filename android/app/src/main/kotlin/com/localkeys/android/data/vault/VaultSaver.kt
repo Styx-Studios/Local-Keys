@@ -44,17 +44,19 @@ class VaultSaver(private val repository: VaultRepository) {
     }
 
     /**
-     * Cifra [expected], grava em [document] com a conferência pós-gravação e só então o adota em memória.
-     * `force` ignora a mudança externa (o usuário confirmou no diálogo de conflito). Devolve o cofre adotado.
+     * Carimba a geração em [expected] (`rev`, `revId`, `parent`, `parentDigest`, `digest`, como o desktop), cifra,
+     * grava em [document] com a conferência pós-gravação e só então o adota em memória, com a geração gravada como a
+     * base seguinte. `force` ignora a mudança externa (o usuário confirmou no diálogo de conflito). Devolve o cofre
+     * adotado: [expected] com a geração nova na raiz.
      *
      * @throws SaveFailure quando o arquivo não pode ser gravado/conferido — e aí nada é adotado.
      */
     fun saveAndCommit(expected: Vault, document: DocumentIo, force: Boolean = false): Vault {
-        val file = repository.seal(expected)
-        repository.verifySaved(file, expected) // nunca grava um blob que não reabriria
-        write(file, expected, document, force)
-        repository.replace(expected)
-        return expected
+        val stamped = repository.stamp(expected)
+        val file = repository.seal(stamped.vault)
+        repository.verifySaved(file, stamped.vault) // nunca grava um blob que não reabriria
+        write(file, stamped.vault, document, force)
+        return repository.commitWrite(stamped)
     }
 
     /**
