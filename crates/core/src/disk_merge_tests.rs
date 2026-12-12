@@ -260,6 +260,16 @@ fn with_rev(mut vault: Value, rev: u64) -> Value {
     vault
 }
 
+/// The vault with a full generation: `rev`, `revId` and, when given, `parent`.
+fn with_generation(mut vault: Value, rev: u64, id: &str, parent: Option<&str>) -> Value {
+    vault["rev"] = json!(rev);
+    vault["revId"] = json!(id);
+    if let Some(parent) = parent {
+        vault["parent"] = json!(parent);
+    }
+    vault
+}
+
 /// An older copy that differs only by missing an item added here: the generation tells it, nothing is deleted.
 #[test]
 fn an_older_copy_missing_only_an_item_added_here_deletes_nothing() {
@@ -271,12 +281,12 @@ fn an_older_copy_missing_only_an_item_added_here_deletes_nothing() {
     assert_eq!(joined.vault["rev"], json!(6), "the generation went back");
 }
 
-/// This computer's clock is ahead: the phone's later edit has a smaller `updatedAt`, but the generation says the
-/// file descends from the base, so the edit comes in.
+/// This computer's clock is ahead: the phone's later edit has a smaller `updatedAt`, but the phone wrote over the
+/// base keeping its `revId`, which proves the file descends from it, so the edit comes in.
 #[test]
 fn a_clock_ahead_here_does_not_hold_back_the_phone_edit() {
-    let opened = with_rev(vault(vec![item("a", "A", 100)], vec![]), 5);
-    let phone = with_rev(vault(vec![item("a", "A edited on the phone", 50)], vec![]), 5);
+    let opened = with_generation(vault(vec![item("a", "A", 100)], vec![]), 5, "r5", Some("r4"));
+    let phone = with_generation(vault(vec![item("a", "A edited on the phone", 50)], vec![]), 5, "r5", Some("r4"));
     let joined = join(&opened, &Base::of(&opened), &phone);
     assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A edited on the phone"));
     assert_eq!(joined.summary, DiskSummary { updated: 1, ..DiskSummary::default() });
@@ -321,4 +331,60 @@ fn the_next_write_carries_a_higher_generation() {
     let mut fresh = vault(vec![], vec![]);
     stamp_rev(&mut fresh, None);
     assert_eq!(fresh["rev"], json!(1));
+}
+
+/// Two desktops wrote apart from the same ancestor and both reached `rev` 6; the sync client kept the other one.
+/// Same `rev`, another `revId`: not proven, so the heuristic decides, and here it tells an older copy - the newer
+/// edit here is not undone and the item added here is not deleted.
+#[test]
+fn a_sibling_with_the_same_rev_undoes_nothing() {
+    let here =
+        with_generation(vault(vec![item("a", "A edited here", 30), item("b", "B", 10), item("c", "C added here", 25)], vec![]), 6, "a6", Some("r5"));
+    let sibling = with_generation(vault(vec![item("a", "A edited there", 20), item("b", "B", 10)], vec![]), 6, "b6", Some("r5"));
+    let joined = join(&here, &Base::of(&here), &sibling);
+    assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A edited here"), "the newer edit was undone");
+    assert_eq!(ids(&joined.vault, "items"), ["a", "b", "c"], "the item added here was deleted");
+    assert!(joined.summary.older_copy);
+}
+
+/// A sibling one write further (`rev` 7) whose `parent` is not this base: still not proven; the heuristic.
+#[test]
+fn a_sibling_with_a_higher_rev_and_another_parent_goes_to_the_heuristic() {
+    let here = with_generation(vault(vec![item("a", "A edited here", 30), item("c", "C added here", 25)], vec![]), 6, "a6", Some("r5"));
+    let sibling = with_generation(vault(vec![item("a", "A edited there", 20)], vec![]), 7, "b7", Some("b6"));
+    let joined = join(&here, &Base::of(&here), &sibling);
+    assert_eq!(ids(&joined.vault, "items"), ["a", "c"]);
+    assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A edited here"));
+    // The same sibling with no item older than the base: taken as a descendant (Likely), its new item comes in.
+    let newer =
+        with_generation(vault(vec![item("a", "A edited here", 30), item("c", "C added here", 25), item("d", "D", 40)], vec![]), 7, "b7", Some("b6"));
+    assert_eq!(ids(&join(&here, &Base::of(&here), &newer).vault, "items"), ["a", "c", "d"]);
+}
+
+/// Another desktop wrote from this base (`parent` = the base's `revId`): proven, its change comes in whatever its
+/// clock, and what it deleted goes.
+#[test]
+fn a_desktop_write_from_the_base_is_proven() {
+    let here = with_generation(vault(vec![item("a", "A", 100), item("b", "B", 100)], vec![]), 6, "a6", Some("r5"));
+    let child = with_generation(vault(vec![item("a", "A edited there", 60)], vec![]), 7, "c7", Some("a6"));
+    let joined = join(&here, &Base::of(&here), &child);
+    assert_eq!(ids(&joined.vault, "items"), ["a"]);
+    assert_eq!(by_id(&joined.vault, "items", "a")["name"], json!("A edited there"));
+    assert_eq!(joined.summary, DiskSummary { updated: 1, deleted: 1, ..DiskSummary::default() });
+    assert_eq!(joined.vault["rev"], json!(7), "the counter holds the highest seen");
+}
+
+/// The joined vault, once written, names the version found on disk as its parent: a copy that read that version
+/// sees the write as its descendant.
+#[test]
+fn the_write_after_a_join_chains_to_the_disk_version() {
+    let here = with_generation(vault(vec![item("a", "A", 10)], vec![]), 6, "a6", Some("r5"));
+    let child = with_generation(vault(vec![item("a", "A", 10), item("d", "D", 20)], vec![]), 7, "c7", Some("a6"));
+    let mut joined = join(&here, &Base::of(&here), &child);
+    stamp_rev(&mut joined.vault, Some(&joined.disk_base));
+    assert_eq!(joined.vault["parent"], json!("c7"));
+    assert_eq!(joined.vault["rev"], json!(8));
+    let reader = Base::of(&child);
+    let after = join(&child, &reader, &joined.vault);
+    assert!(!after.summary.older_copy);
 }

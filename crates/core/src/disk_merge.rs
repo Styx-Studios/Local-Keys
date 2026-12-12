@@ -16,13 +16,13 @@
 //!   have no time, the memory) and it counts as a conflict; changed on one side and deleted on the other: the
 //!   changed one is kept, also a conflict.
 //!
-//! **A disk that does not descend from the base.** A sync client that resolves a conflict by putting an older
-//! copy back (the phone's V0' replacing this V1) makes every change since look undone. The vault's root carries a
-//! generation, `rev`: every desktop write stores one more than the highest it has seen ([`stamp_rev`]); Keys for
-//! Android keeps it as it read it. A `rev` on disk lower than the base's is an older copy, even one that only
-//! lacks the items added since; equal or higher, it descends, whatever the devices' clocks say. A file without
-//! `rev` (written before the field) falls back to a heuristic: an item on disk edited before the same item in the
-//! base (`updatedAt`) marks an older copy. An older copy is joined by the two-way rule of the sync, which never
+//! **A disk that does not descend from the base.** A sync client that resolves a conflict by keeping another
+//! copy (the phone's V0', or a sibling another desktop wrote from the same ancestor) makes every change since look
+//! undone. The vault's root carries a generation ([`crate::generation`]: `rev`, `revId`, `parent`). The join
+//! trusts the disk as a descendant only when the ids prove it: the base's `revId` kept, or the base's `revId` as
+//! `parent`. A lower `rev` is an older copy. Everything else (a sibling with the same `rev`, a higher `rev` on
+//! another line, files without the fields) goes to a heuristic: an item on disk edited before the same item in
+//! the base (`updatedAt`) marks an older copy. An older copy is joined by the two-way rule of the sync, which never
 //! deletes, minus what was deleted here after the base and not edited there since; the summary says so.
 //!
 //! The manual "Sync with another copy" stays the two-way [`crate::merge::merge`]: there is no common base
@@ -38,6 +38,7 @@ use serde_json::Value;
 
 use crate::crypto::{self, CryptoError, SessionKey};
 use crate::fingerprint::{Hash, digest};
+use crate::generation::{self, Generation, Relation};
 use crate::merge::{self, effective_time};
 use crate::vault::vault_shaped;
 
@@ -57,8 +58,8 @@ struct Mark {
 /// fingerprint ([`crate::fingerprint`]) of each item and folder, by id. Holds no secret; lives in memory only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Base {
-    /// The vault's generation (`rev` at the root), when the file has one.
-    rev: Option<u64>,
+    /// The vault's generation (`rev`, `revId`, `parent` at the root; [`crate::generation`]).
+    generation: Generation,
     items: BTreeMap<String, Mark>,
     folders: BTreeMap<String, Mark>,
 }
@@ -66,27 +67,20 @@ pub struct Base {
 impl Base {
     /// The fingerprint of `vault`.
     pub fn of(vault: &Value) -> Self {
-        Base { rev: rev_of(vault), items: marks(vault, "items", true), folders: marks(vault, "folders", false) }
+        Base { generation: Generation::of(vault), items: marks(vault, "items", true), folders: marks(vault, "folders", false) }
     }
 
-    /// The generation the next write of this vault carries: one more than the highest of this base's and the
-    /// vault's own (a sync result holds the higher of its two copies'). See [`stamp_rev`].
-    pub fn next_rev(&self, vault: &Value) -> u64 {
-        self.rev.unwrap_or(0).max(rev_of(vault).unwrap_or(0)) + 1
-    }
-
-    /// Whether `disk` was written after this base, and how sure that is.
-    ///
-    /// With a generation on both sides it is exact: a lower `rev` on disk is an older copy (even one that differs
-    /// only by missing the items added since), an equal or higher one descends (Keys for Android keeps the root's
-    /// keys it does not know, so its saves keep the `rev` they read). Without one (a file from before the field)
-    /// the heuristic: no item on disk edited before the same item here (`updatedAt`).
+    /// Whether `disk` was written after this base, and how sure that is. Exact only by id
+    /// ([`Generation::relation`]): the same `revId`, or a `parent` that is this base's `revId`. A lower `rev` is
+    /// an older copy. Otherwise the heuristic: no item on disk edited before the same item here (`updatedAt`).
     fn descent(&self, disk: &Base) -> Descent {
-        match (self.rev, disk.rev) {
-            (Some(base), Some(disk)) if disk >= base => Descent::Proven,
-            (Some(_), Some(_)) => Descent::Older,
-            _ if disk.items.iter().all(|(id, mark)| self.items.get(id).is_none_or(|base| mark.updated >= base.updated)) => Descent::Likely,
-            _ => Descent::Older,
+        match self.generation.relation(&disk.generation) {
+            Relation::Descends => Descent::Proven,
+            Relation::Older => Descent::Older,
+            Relation::Unknown if disk.items.iter().all(|(id, mark)| self.items.get(id).is_none_or(|base| mark.updated >= base.updated)) => {
+                Descent::Likely
+            }
+            Relation::Unknown => Descent::Older,
         }
     }
 }
@@ -94,10 +88,10 @@ impl Base {
 /// How the file on disk relates to the base.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Descent {
-    /// The generations say it was written after the base: what changed only there comes in.
+    /// The generation ids say it was written after the base: what changed only there comes in.
     Proven,
-    /// No generation, and no item older than the base: taken as a descendant, but a disk version edited before
-    /// the memory's goes to the time rule.
+    /// The generation does not say, and no item is older than the base: taken as a descendant, but a disk
+    /// version edited before the memory's goes to the time rule.
     Likely,
     /// An older copy: the two-way rule, nothing deleted.
     Older,
@@ -223,24 +217,18 @@ pub fn join(memory: &Value, base: &Base, disk: &Value) -> Joined {
             });
         Joined { vault: with_lists(memory, items, folders), disk_base, summary }
     };
-    // The generation never goes back: the joined vault holds the highest one seen.
-    let highest = [base.rev, joined.disk_base.rev, rev_of(memory)].into_iter().flatten().max();
-    if let (Some(rev), Some(root)) = (highest, joined.vault.as_object_mut()) {
-        root.insert("rev".into(), Value::from(rev));
-    }
+    // The counter never goes back: the joined vault holds the highest one seen. Its `revId` and `parent` are set
+    // when it is written: the new base is the version found on disk, so the write's `parent` is that version's
+    // `revId`, and the next join of a copy that read that version sees the chain.
+    let highest = [base.generation.rev(), joined.disk_base.generation.rev(), Generation::of(memory).rev()];
+    generation::keep_highest(&mut joined.vault, highest);
     joined
 }
 
-/// Writes the generation of the next save into `vault` (see [`Base::next_rev`]).
+/// Writes the generation of the next write of `vault` (one more `rev`, a new `revId`, `parent` = the base's
+/// `revId`; [`generation::stamp`]).
 pub fn stamp_rev(vault: &mut Value, base: Option<&Base>) {
-    let next = base.map_or_else(|| rev_of(vault).unwrap_or(0) + 1, |base| base.next_rev(vault));
-    if let Some(root) = vault.as_object_mut() {
-        root.insert("rev".into(), Value::from(next));
-    }
-}
-
-fn rev_of(vault: &Value) -> Option<u64> {
-    vault.get("rev").and_then(Value::as_u64)
+    generation::stamp(vault, base.map(|base| &base.generation));
 }
 
 /// The disk is an older copy: the sync's two-way rule (union by id, the newer wins), which never deletes.

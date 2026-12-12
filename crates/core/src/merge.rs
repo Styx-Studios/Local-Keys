@@ -158,10 +158,10 @@ pub fn merge(current: &Value, other: &Value) -> MergeResult {
     root.insert("folders".into(), Value::Array(folders));
     // The generation (`rev`, `disk_merge`) is the one root key not taken from the current copy alone: the result
     // holds the higher of the two, so the next write of it is newer than both.
-    if let Some(rev) = [current, other].iter().filter_map(|vault| vault.get("rev").and_then(Value::as_u64)).max() {
-        root.insert("rev".into(), Value::from(rev));
-    }
-    MergeResult { vault: Value::Object(root), summary: s }
+    // Its `revId` and `parent` are the current's until it is written, when the desktop gives it new ones.
+    let mut vault = Value::Object(root);
+    crate::generation::keep_highest(&mut vault, [current, other].map(|copy| copy.get("rev").and_then(Value::as_u64)));
+    MergeResult { vault, summary: s }
 }
 
 /// Os itens com `id` do cofre, na ordem dele (conhecidos ou não: a regra é a mesma, pelo JSON).
