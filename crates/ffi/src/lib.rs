@@ -1,6 +1,7 @@
 //! Ponte UniFFI do `localkeys-core` para o Keys Android: o formato `.tkeys`, a criptografia (Argon2id +
-//! XChaCha20-Poly1305), a sessão de gravação, a conversão do tipo de um item, o cofre novo a partir de uma seleção e a
-//! junção de outro cofre são o MESMO código do desktop. Aqui só se traduz tipos: nenhuma regra nova e nenhuma
+//! XChaCha20-Poly1305), a sessão de gravação, a conversão do tipo de um item, o cofre novo a partir de uma seleção, a
+//! junção de outro cofre e a geração gravada na raiz (`rev`, `revId`, `parent`, `parentDigest`, `digest`) são o MESMO
+//! código do desktop. Aqui só se traduz tipos: nenhuma regra nova e nenhuma
 //! primitiva própria — a conversão do `kind` é a regra do núcleo (`change_kind`), o cofre novo é a do `vault_export` e
 //! a junção é a do `merge_other`, expostas com os rótulos e o erro traduzidos. Os bindings Kotlin saem de
 //! `uniffi-bindgen` (ver `uniffi.toml`).
@@ -13,6 +14,8 @@ use std::sync::Arc;
 use localkeys_core::batch;
 use localkeys_core::change_kind::{self, FieldLabels};
 use localkeys_core::crypto::{self, CryptoError, KdfParams, SessionKey};
+use localkeys_core::generation::Generation;
+use localkeys_core::generation_json;
 use localkeys_core::merge_other;
 use localkeys_core::size;
 use localkeys_core::vault_export;
@@ -45,6 +48,8 @@ pub enum FfiError {
     /// Os cofres não podem ser juntados: cofre sem `items`/`folders` válido, item/pasta que não é objeto ou sem
     /// `id`, JSON inválido. A `reason` é o `Display` do erro do núcleo; nada é montado.
     CannotMerge { reason: String },
+    /// O texto não é um cofre (JSON inválido, ou sem `items`/`folders` em lista): a geração não é calculada.
+    NotAVault,
 }
 
 impl std::fmt::Display for FfiError {
@@ -59,6 +64,7 @@ impl std::fmt::Display for FfiError {
             FfiError::InvalidItems { reason } => write!(f, "items cannot be changed: {reason}"),
             FfiError::CannotExport { reason } => write!(f, "items cannot be exported: {reason}"),
             FfiError::CannotMerge { reason } => write!(f, "vaults cannot be merged: {reason}"),
+            FfiError::NotAVault => write!(f, "not a vault"),
         }
     }
 }
@@ -206,6 +212,49 @@ pub fn merge_other_vault(base_json: String, other_json: String) -> Result<MergeO
     })
 }
 
+/// A geração da raiz do cofre (`rev`, `revId`, `parent`, `parentDigest`, `digest`; `docs/sync-merge.md`) e o
+/// `digest` do conteúdo com que a versão foi lida ou gravada (`content_digest`). O Android guarda a da última versão
+/// lida ou gravada (a base) e a devolve em [`stamp_generation`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VaultGeneration {
+    pub rev: Option<u64>,
+    pub rev_id: Option<String>,
+    pub parent: Option<String>,
+    pub parent_digest: Option<String>,
+    pub digest: Option<String>,
+    pub content_digest: Option<String>,
+}
+
+impl From<Generation> for VaultGeneration {
+    fn from(generation: Generation) -> Self {
+        let text = |field: Option<&str>| field.map(str::to_string);
+        VaultGeneration {
+            rev: generation.rev(),
+            rev_id: text(generation.rev_id()),
+            parent: text(generation.parent()),
+            parent_digest: text(generation.parent_digest()),
+            digest: text(generation.digest()),
+            content_digest: text(generation.content()),
+        }
+    }
+}
+
+/// A geração de uma versão lida (o JSON decifrado), conferida contra o conteúdo: a base da próxima gravação.
+#[uniffi::export]
+pub fn read_generation(vault_json: Vec<u8>) -> Result<VaultGeneration, FfiError> {
+    generation_json::read(&vault_json).map(VaultGeneration::from).ok_or(FfiError::NotAVault)
+}
+
+/// A geração de uma gravação do cofre `vault_json` a partir da `base` (a última versão lida ou gravada; `None` se
+/// não se sabe), carimbada e selada pelo MESMO código do desktop (`generation::stamp` e `disk_merge::seal_digest`).
+/// O Kotlin grava os campos devolvidos na raiz (tirando `parent`/`parentDigest` ausentes); itens e pastas não mudam,
+/// então o `digest` é o do que vai para o arquivo. O resultado (com `content_digest` = `digest`) é a base seguinte.
+#[uniffi::export]
+pub fn stamp_generation(vault_json: Vec<u8>, base: Option<VaultGeneration>) -> Result<VaultGeneration, FfiError> {
+    let base = base.map(|base| Generation::known(base.rev, base.rev_id, base.content_digest));
+    generation_json::stamp(&vault_json, base.as_ref()).map(VaultGeneration::from).ok_or(FfiError::NotAVault)
+}
+
 /// O tamanho que um anexo ocupa em base64 no JSON do cofre (a fórmula do núcleo, sem reescrever em Kotlin).
 #[uniffi::export]
 pub fn attachment_base64_len(bytes: u64) -> u64 {
@@ -329,6 +378,25 @@ mod tests {
         assert_eq!(key.len(), 32);
         assert_eq!(open_vault_with_key(key, again.clone()).unwrap().plaintext, b"{\"items\":[1]}");
         assert_eq!(open_vault("senha".into(), again).unwrap().plaintext, b"{\"items\":[1]}");
+    }
+
+    /// A geração pela ponte: a gravação encadeia na versão lida e o `digest` é o do vetor comum
+    /// (`testdata/generation/`, o mesmo valor que o núcleo e o `GenerationTest.kt` conferem).
+    #[test]
+    fn a_geracao_pela_ponte_encadeia_e_bate_com_o_vetor() {
+        let android = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/generation/android.json")).unwrap();
+        let read = read_generation(android.clone()).unwrap();
+        let golden = "b7c2cb50d1682548bcfc44239186e193091c5f4ee5fd09feb39a608b2d52a182";
+        assert_eq!(read.content_digest.as_deref(), Some(golden));
+        assert_eq!((read.rev, read.rev_id.as_deref()), (Some(12), Some("0123456789abcdef0123456789abcdef")));
+        let written = stamp_generation(android, Some(read.clone())).unwrap();
+        assert_eq!(written.rev, Some(13));
+        assert_eq!(written.parent, read.rev_id);
+        assert_eq!(written.parent_digest.as_deref(), Some(golden));
+        assert_eq!(written.digest.as_deref(), Some(golden));
+        assert_eq!(written.content_digest, written.digest);
+        assert_eq!(stamp_generation(b"[]".to_vec(), None).err(), Some(FfiError::NotAVault));
+        assert_eq!(read_generation(b"x".to_vec()).err(), Some(FfiError::NotAVault));
     }
 
     #[test]

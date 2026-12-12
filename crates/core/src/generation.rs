@@ -74,6 +74,34 @@ impl Generation {
         }
     }
 
+    /// A generation known only by its fields, as read by a writer that keeps the vault in its own model (Keys for
+    /// Android, through the FFI): its `rev`, its `revId` and the digest of the content it was read with. Enough to
+    /// [`stamp`] a write from it.
+    pub fn known(rev: Option<u64>, rev_id: Option<String>, content: Option<String>) -> Self {
+        Generation { rev, rev_id: rev_id.filter(|id| !id.is_empty()), content, ..Generation::default() }
+    }
+
+    pub fn rev_id(&self) -> Option<&str> {
+        self.rev_id.as_deref()
+    }
+
+    pub fn parent(&self) -> Option<&str> {
+        self.parent.as_deref()
+    }
+
+    pub fn parent_digest(&self) -> Option<&str> {
+        self.parent_digest.as_deref()
+    }
+
+    pub fn digest(&self) -> Option<&str> {
+        self.digest.as_deref()
+    }
+
+    /// The digest of the content this generation was read with (after [`Self::check_content`]).
+    pub fn content(&self) -> Option<&str> {
+        self.content.as_deref()
+    }
+
     /// Compares the stored digest with `content` (the digest of the version's items and folders).
     pub fn check_content(&mut self, content: &str) {
         self.faithful = self.digest.as_ref().map(|digest| digest == content);

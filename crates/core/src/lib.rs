@@ -16,6 +16,7 @@ pub mod export;
 pub mod filters;
 pub mod fingerprint;
 pub mod generation;
+pub mod generation_json;
 pub mod generator;
 pub mod import;
 pub mod kdbx;
