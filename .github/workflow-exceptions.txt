@@ -88,7 +88,11 @@ extra .github/actions/android-native/action.yml | builds the Rust core for Andro
 +        with:
 +          distribution: temurin
 +          java-version: 17
++      # Gradle cache read-only, also on a manual run from main: the release only restores what the
++      # Android CI saved on main (dependencies and wrapper), it never writes one.
 +      - uses: gradle/actions/setup-gradle@<ref>
++        with:
++          cache-read-only: true
 +      # The updater compares the release tag with the installed versionName: they must be the same.
 +      - name: versionName matches the tag
 +        if: startsWith(github.ref, 'refs/tags/v')
