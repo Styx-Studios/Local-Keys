@@ -31,6 +31,8 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # Caches the Gradle user home (dependencies and wrapper, never build/ outputs): read and write on
+      # main, read-only on other branches and PRs (the action's default).
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
@@ -43,6 +45,14 @@ jobs:
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --console=plain
+
+      # Release build, unsigned (there is no keystore.properties here). It catches a release-only break
+      # (R8, lint vital) before the tag, and it leaves the release-only dependencies (the lint tool's) and
+      # the androidTest ones in the Gradle cache this job saves on main.
+      # The release workflow restores that cache read-only; without them, its android job went to Maven
+      # Central, which answered 429.
+      - name: Build release APK (unsigned)
+        run: ./gradlew assembleRelease assembleDebugAndroidTest --console=plain
 
       - name: Upload APK
         uses: actions/upload-artifact@v6
@@ -72,8 +82,12 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # Read-only: what this job would save lacks the release dependencies (the action drops the files a
+      # job did not use), and as the newest entry it would be the one the release workflow restores.
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          cache-read-only: true
 
       # Os runners Linux do GitHub têm /dev/kvm; sem a permissão o emulador
       # sobe sem aceleração e estoura o timeout de boot (flake histórico).
