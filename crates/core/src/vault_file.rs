@@ -334,6 +334,16 @@ pub(crate) mod testing {
             names.sort();
             names
         }
+
+        /// The files of the test's vault `v.tkeys` in the folder: the vault, its `.bak`, its mark, and any temp file
+        /// of a write to one of them, in any format (today's, 0.17.x's, `v.tkeys.tmp` of 0.16). Anything else
+        /// (a file an antivirus or an indexer drops for a moment) is not the test's business.
+        pub(crate) fn ours(&self) -> Vec<String> {
+            const TARGETS: [&str; 3] = ["v.tkeys", "v.tkeys.bak", "v.tkeys.rekey"];
+            let ours =
+                |name: &str| TARGETS.contains(&name) || name == "v.tkeys.tmp" || TARGETS.iter().any(|target| temp_of(name, target) != TempOf::No);
+            self.entries().into_iter().filter(|name| ours(name)).collect()
+        }
     }
 
     impl Drop for Scratch {
@@ -351,6 +361,12 @@ pub(crate) mod testing {
         Err(io::Error::new(io::ErrorKind::StorageFull, "no space left on device"))
     }
 
+    /// A rename that fails at once, with an error that is not worth waiting out (no retries).
+    pub(crate) fn rename_refused(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::InvalidFilename, "the name is refused"))
+    }
+
+    /// A rename refused as "busy": the write retries for a while before it gives up.
     pub(crate) fn held(_: &Path, _: &Path) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::PermissionDenied, "held by another program"))
     }
@@ -368,7 +384,7 @@ mod tests {
             let path = scratch.vault(b"original");
             assert!(write_with(&path, b"novo cofre", &steps).is_err());
             assert_eq!(fs::read(&path).expect("read"), b"original");
-            assert_eq!(scratch.entries(), ["v.tkeys"], "a temp file stayed behind");
+            assert_eq!(scratch.ours(), ["v.tkeys"], "a temp file stayed behind");
         }
     }
 
@@ -410,7 +426,7 @@ mod tests {
         drop(holder);
         assert!(result.is_err());
         assert_eq!(fs::read(&path).expect("read"), b"original");
-        assert_eq!(scratch.entries(), ["v.tkeys"]);
+        assert_eq!(scratch.ours(), ["v.tkeys"]);
     }
 
     #[test]
@@ -423,7 +439,7 @@ mod tests {
         assert_eq!(fs::read(&path).expect("read"), b"segundo");
         assert_eq!(fs::read(backup_path(&path)).expect("bak"), b"primeiro");
         assert_eq!(known, Known::of(b"segundo"));
-        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+        assert_eq!(scratch.ours(), ["v.tkeys", "v.tkeys.bak"]);
     }
 
     /// The file was damaged or replaced outside: the save refuses, the file stays as it is and the good

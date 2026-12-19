@@ -1,7 +1,7 @@
 //! Tests of [`super`]: the save of a password change, the clean-up at unlock and what the disk says.
 
 use super::*;
-use crate::vault_file::testing::{Scratch, disk_full, held, refused};
+use crate::vault_file::testing::{Scratch, disk_full, refused, rename_refused};
 
 const CHEAP: crypto::KdfParams = crypto::KdfParams { m_cost: 8, t_cost: 1, p_cost: 1 };
 
@@ -11,6 +11,18 @@ fn sealed(password: &str) -> Vec<u8> {
 
 fn opens(path: &Path, password: &str) -> bool {
     fs::read(path).is_ok_and(|bytes| crypto::decrypt_vault(password, &bytes).is_ok())
+}
+
+/// What the test's vault left in the folder: exactly `expected` among its files (vault, `.bak`, mark, temp files
+/// of any format), and, with `old`, none of them opens with that password. Other files are ignored: an antivirus
+/// or an indexer may drop one for a moment.
+fn assert_left(scratch: &Scratch, expected: &[&str], old: Option<&str>) {
+    let ours = scratch.ours();
+    assert_eq!(ours, expected, "the vault's files");
+    if let Some(old) = old {
+        let opening: Vec<&String> = ours.iter().filter(|name| opens(&scratch.0.join(name), old)).collect();
+        assert!(opening.is_empty(), "{opening:?} still open with the old password");
+    }
 }
 
 /// Two states of one vault under `password`, sealed by one session (one salt), as two ordinary saves are.
@@ -45,7 +57,7 @@ fn a_damaged_mark_beside_a_backup_of_this_vault_is_removed() {
     fs::write(marker_path(&path), b"12345").expect("damaged mark");
     assert_eq!(resolve_pending(&path, &current), Some(RekeyCleanup::Done));
     assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), older, "the previous good state is kept");
-    assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    assert_left(&scratch, &["v.tkeys", "v.tkeys.bak"], None);
 }
 
 /// A mark larger than any real one (a few salts) is not read whole at every unlock: it counts as damaged,
@@ -103,7 +115,7 @@ fn a_damaged_mark_without_a_backup_is_removed() {
     let path = scratch.vault(&y);
     fs::write(marker_path(&path), b"12345").expect("damaged mark");
     assert_eq!(resolve_pending(&path, &y), Some(RekeyCleanup::Done));
-    assert_eq!(scratch.entries(), ["v.tkeys"]);
+    assert_left(&scratch, &["v.tkeys"], None);
 }
 
 /// A damaged mark is not removed while a temp file of a dead write of the vault is still there: that file may
@@ -172,7 +184,7 @@ fn a_password_change_makes_the_backup_a_copy_of_the_new_vault() {
     assert_eq!(rekeyed, Rekeyed { known: Known::of(&new), cleanup: RekeyCleanup::Done });
     assert_eq!(fs::read(&path).expect("read"), new);
     assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), new);
-    assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"], "the mark is gone");
+    assert_left(&scratch, &["v.tkeys", "v.tkeys.bak"], Some("old"));
 }
 
 /// Nothing known about the file (a change finishing after the vault was locked): the old `.bak` still goes.
@@ -191,20 +203,20 @@ fn a_password_change_over_an_outside_change_writes_nothing() {
     assert_eq!(save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))), Err(SaveError::ChangedOnDisk));
     assert_eq!(fs::read(&path).expect("read"), b"written by another program");
     assert!(opens(&vault_file::backup_path(&path), "old"));
-    assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"], "no mark was made");
+    assert_left(&scratch, &["v.tkeys", "v.tkeys.bak"], None);
 }
 
 /// The mark cannot be written: the change does not start.
 #[test]
 fn a_mark_that_cannot_be_written_stops_the_change_before_anything_is_written() {
-    for mark in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: held, ..SYSTEM }] {
+    for mark in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: rename_refused, ..SYSTEM }] {
         let (scratch, path, current) = old_vault("rekey-mark-fails");
         let steps = RekeySteps { mark: &mark, ..REAL };
         let result = rekey_with(&path, &sealed("new"), Some(&Known::of(&current)), &steps);
         assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
         assert_eq!(fs::read(&path).expect("read"), current);
         assert!(opens(&vault_file::backup_path(&path), "old"));
-        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+        assert_left(&scratch, &["v.tkeys", "v.tkeys.bak"], None);
     }
 }
 
@@ -212,27 +224,27 @@ fn a_mark_that_cannot_be_written_stops_the_change_before_anything_is_written() {
 /// old `.bak` stay as they were, the mark is taken back and no temp file is left.
 #[test]
 fn a_password_change_whose_vault_write_fails_leaves_both_files_as_they_were() {
-    for vault in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: held, ..SYSTEM }] {
+    for vault in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: rename_refused, ..SYSTEM }] {
         let (scratch, path, current) = old_vault("rekey-vault-fails");
         let steps = RekeySteps { vault: &vault, ..REAL };
         let result = rekey_with(&path, &sealed("new"), Some(&Known::of(&current)), &steps);
         assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
         assert_eq!(fs::read(&path).expect("read"), current);
         assert!(opens(&vault_file::backup_path(&path), "old"));
-        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"], "a temp file or the mark stayed behind");
+        assert_left(&scratch, &["v.tkeys", "v.tkeys.bak"], None);
     }
 }
 
 /// The vault was written but its backup cannot be (any step): the old-password `.bak` is deleted.
 #[test]
 fn a_backup_that_cannot_be_rewritten_after_a_password_change_is_deleted() {
-    for backup in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: held, ..SYSTEM }] {
+    for backup in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: rename_refused, ..SYSTEM }] {
         let (scratch, path, current) = old_vault("rekey-bak-fails");
         let steps = RekeySteps { backup: &backup, ..REAL };
         let rekeyed = rekey_with(&path, &sealed("new"), Some(&Known::of(&current)), &steps).expect("rekey");
         assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
         assert!(opens(&path, "new"));
-        assert_eq!(scratch.entries(), ["v.tkeys"]);
+        assert_left(&scratch, &["v.tkeys"], Some("old"));
     }
 }
 
@@ -301,7 +313,7 @@ fn an_unlock_after_a_change_cut_after_the_vault_was_rewritten_finishes_it() {
     fs::write(marker_path(&path), with_salt(None, &crypto::read_salt(&new).expect("salt"))).expect("mark");
     assert_eq!(resolve_pending(&path, &new), Some(RekeyCleanup::Done));
     assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), new);
-    assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    assert_left(&scratch, &["v.tkeys", "v.tkeys.bak"], Some("old"));
 }
 
 /// Stopped after the backup, before the mark went: the unlock only removes the mark.
@@ -313,7 +325,7 @@ fn an_unlock_after_a_change_cut_before_the_mark_was_removed_removes_it() {
     fs::write(vault_file::backup_path(&path), &new).expect("bak");
     fs::write(marker_path(&path), with_salt(None, &crypto::read_salt(&new).expect("salt"))).expect("mark");
     assert_eq!(resolve_pending(&path, &new), Some(RekeyCleanup::Done));
-    assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    assert_left(&scratch, &["v.tkeys", "v.tkeys.bak"], None);
 }
 
 /// Two changes in a row, the first left pending: the second lists both salts and finishing it clears all.
@@ -330,7 +342,7 @@ fn a_second_change_finishes_what_the_first_left() {
     let rekeyed = save_rekeyed(&path, &second, Some(&Known::of(&first))).expect("second change");
     assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
     assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), second);
-    assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    assert_left(&scratch, &["v.tkeys", "v.tkeys.bak"], Some("first"));
 }
 
 /// Temp files a dead write left beside the vault may hold the old password: the change deletes them, in
@@ -351,10 +363,10 @@ fn a_password_change_deletes_the_temp_files_dead_writes_left() {
     let live = vault_file::testing::live_temp(&path);
     let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
     assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
-    let mut expected: Vec<String> = kept.to_vec();
-    expected.extend(["v.tkeys".to_string(), "v.tkeys.bak".to_string(), live.name()]);
+    assert!(kept.iter().all(|name| scratch.0.join(name).exists()), "names that only look alike stay");
+    let mut expected = vec!["v.tkeys".to_string(), "v.tkeys.bak".to_string(), live.name()];
     expected.sort();
-    assert_eq!(scratch.entries(), expected, "the live temp file stays");
+    assert_eq!(scratch.ours(), expected, "the live temp file stays");
 }
 /// A left-over temp file that cannot be deleted (a folder with that name stands in for it) keeps the mark
 /// and is reported, so the window warns and the next unlock tries again.
