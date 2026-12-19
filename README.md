@@ -71,10 +71,13 @@ What is planned or missing is in the [roadmap](ROADMAP.md).
   fields the app does not know are kept as they are. On the desktop, before each save the previous state,
   checked to be the vault this session opened or wrote, is kept as `<vault>.tkeys.bak`. Changing the master
   password on the desktop replaces that backup with a copy of the re-encrypted vault once it is written and read
-  back, and deletes temporary files that an interrupted save left beside the vault. Until that is done (the app
-  was closed midway, or a file could not be removed) a `<vault>.tkeys.rekey` file marks the change, the app
-  warns, and every unlock of the vault tries again. Copies kept elsewhere (a synced folder, another device, a sync
-  client's version history) still open with the old password until they are replaced. A change made to
+  back (a backup already under the new password is kept), and deletes the temporary files that interrupted saves
+  of this vault or of its backup left beside it (never one that could belong to another file). Until that is
+  done (the app was closed midway, or a file could not be removed) a `<vault>.tkeys.rekey` file marks the change,
+  the app warns, and every unlock of the vault tries again. A change made on another device and received through
+  sync does not clean up this device's backup: it keeps the old password until the next save here. Copies kept
+  elsewhere (a synced folder, another device, a sync client's version history) still open with the old password
+  until they are replaced. A change made to
   the file by another program or device is detected before saving instead of being overwritten silently.
   On the desktop, when the file is another copy of the same vault (for example the phone's copy delivered
   by a sync client), the save merges it with your changes, keeps the version it found as the backup and

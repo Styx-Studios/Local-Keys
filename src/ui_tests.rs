@@ -5864,8 +5864,8 @@ fn an_unlock_finishes_a_password_change_cut_after_the_vault_was_rewritten() {
     let new = crate::crypto::create_vault_with("senha-nova", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("new vault").0;
     std::fs::write(&path, &new).expect("vault rewritten");
     std::fs::write(localkeys_core::vault_file::backup_path(&path), &old).expect("old backup");
-    // The mark lists the salt (bytes 20..36 of the header) of the vault the change wrote.
-    std::fs::write(dir.join("cofre.tkeys.rekey"), &new[20..36]).expect("mark");
+    // The mark lists the salt of the vault the change wrote.
+    std::fs::write(dir.join("cofre.tkeys.rekey"), crate::crypto::read_salt(&new).expect("salt")).expect("mark");
     let mut app = app("rekey-crash", Prefs::new("en", ThemeMode::Dark));
     app.path = path.display().to_string();
     let mut harness = harness(app);
