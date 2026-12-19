@@ -18,9 +18,9 @@
 //! The clean-up replaces a backup only when a valid mark lists the vault's salt and the backup is not of this
 //! vault (another salt, or a header that cannot be read): a backup with the vault's salt is the previous good
 //! state under the new password and stays. A damaged mark (not a list of salts, a folder, unreadable, larger
-//! than 64 KiB) proves nothing, so it touches no file: the backup may be the only copy of another vault (the
-//! create dialog's "Replace" keeps one). It goes when there is no backup or one of this vault; otherwise the
-//! clean-up stays pending and the person decides.
+//! than 64 KiB) proves nothing, so it touches no backup: the backup may be the only copy of another vault (the
+//! create dialog's "Replace" keeps one). It goes when there is no backup or one of this vault, and after the
+//! temp files of dead writes (step 6) are gone; otherwise the clean-up stays pending and the person decides.
 //!
 //! Order of [`save_rekeyed`], and what is on disk if it stops at each point:
 //!
@@ -149,8 +149,9 @@ fn rekey_with(path: &Path, bytes: &[u8], expect: Option<&Known>, steps: &RekeySt
 
 /// Whether the clean-up after a master-password change of the vault at `path` is unfinished, from what is on
 /// disk only (the vault's header, the mark, the backup's header; nothing is decrypted or written): the mark
-/// lists the vault's salt, or a damaged mark sits beside a backup that is not of this vault. For the window,
-/// when the vault's path is set or changes and after each clean-up, never at every frame.
+/// lists the vault's salt, or a damaged mark sits beside a backup that is not of this vault or beside temp files of
+/// dead writes. The mark is read first; with none, nothing else is. For the window, off its thread, when the
+/// vault's path is set or changes and after each clean-up, never at every frame.
 pub fn cleanup_pending(path: &Path) -> bool {
     pending_with(path, header_salt)
 }
@@ -175,9 +176,10 @@ fn pending_with(path: &Path, header_salt: fn(&Path) -> Option<HeaderSalt>) -> bo
     match mark {
         Mark::Absent => false,
         Mark::Listed(listed) => current.is_some_and(|salt| lists(&listed, &salt)),
+        // What the clean-up of a damaged mark would leave: a backup of another vault, or temp files of dead writes.
         Mark::Damaged(_) => match header_salt(&vault_file::backup_path(path)) {
-            None => false,
-            Some(HeaderSalt::Salt(salt)) => current != Some(salt),
+            None => has_orphan_temps(path),
+            Some(HeaderSalt::Salt(salt)) => current != Some(salt) || has_orphan_temps(path),
             Some(HeaderSalt::Unreadable) => true,
         },
     }
@@ -222,9 +224,9 @@ fn read_mark(path: &Path) -> Mark {
     }
 }
 
-/// A damaged mark proves nothing, so no file is touched: the backup may as well be the only copy of another
-/// vault (the create dialog's "Replace" keeps one). With no backup, or one of this very vault (its salt), there
-/// is nothing old beside the vault and the mark goes; otherwise the person decides.
+/// A damaged mark proves nothing, so the backup is not touched: it may as well be the only copy of another vault
+/// (the create dialog's "Replace" keeps one). With no backup, or one of this very vault (its salt), the temp files
+/// of dead writes go and then the mark; whatever is left keeps the mark and the person decides.
 fn damaged_mark(path: &Path, salt: &[u8; crypto::SALT_BYTES], reason: &str) -> RekeyCleanup {
     let backup = vault_file::backup_path(path);
     if header_salt(&backup).is_some_and(|found| found != HeaderSalt::Salt(*salt)) {
@@ -232,6 +234,11 @@ fn damaged_mark(path: &Path, salt: &[u8; crypto::SALT_BYTES], reason: &str) -> R
             "the mark of an unfinished password change is damaged ({reason}), so the backup '{}' was left as it is; it may open with an older password: if you do not need that backup, delete it and the mark",
             backup.display()
         )]);
+    }
+    // Temp files of dead writes may hold the vault under the old password: the mark goes only after them.
+    let left = remove_orphan_temps(path);
+    if !left.is_empty() {
+        return RekeyCleanup::Pending(left);
     }
     let marker = marker_path(path);
     match fs::remove_file(&marker) {
@@ -320,6 +327,15 @@ fn clean_up(path: &Path, good: &[u8], steps: &RekeySteps<'_>) -> RekeyCleanup {
 /// Deletes the temp files of writes of the vault at `path` and of its `.bak` that another process left (see
 /// step 6 in the module's notes). Returns what could not be deleted or listed.
 fn remove_orphan_temps(path: &Path) -> Vec<String> {
+    sweep_temps(path, |file| fs::remove_file(file))
+}
+
+/// Whether such temp files are there (or the folder cannot be listed), deleting nothing: for the window's check.
+fn has_orphan_temps(path: &Path) -> bool {
+    !sweep_temps(path, |_| Err(io::Error::other("left for the clean-up"))).is_empty()
+}
+
+fn sweep_temps(path: &Path, remove: fn(&Path) -> io::Result<()>) -> Vec<String> {
     let names: Vec<String> = [path.to_path_buf(), vault_file::backup_path(path)]
         .iter()
         .filter_map(|target| target.file_name().map(|name| name.to_string_lossy().to_string()))
@@ -370,7 +386,7 @@ fn remove_orphan_temps(path: &Path) -> Vec<String> {
                 continue;
             }
         }
-        match fs::remove_file(&file) {
+        match remove(&file) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => problems.push(format!("the left-over temporary file '{}' could not be deleted: {error}", file.display())),

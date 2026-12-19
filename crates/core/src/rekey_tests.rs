@@ -106,6 +106,38 @@ fn a_damaged_mark_without_a_backup_is_removed() {
     assert_eq!(scratch.entries(), ["v.tkeys"]);
 }
 
+/// A damaged mark is not removed while a temp file of a dead write of the vault is still there: that file may
+/// hold the vault under the old password, and the mark is what brings the clean-up back.
+#[test]
+fn a_damaged_mark_first_deletes_the_temp_files_dead_writes_left() {
+    let scratch = Scratch::new("rekey-damaged-temps");
+    let y = sealed("y");
+    let path = scratch.vault(&y);
+    fs::write(marker_path(&path), b"12345").expect("damaged mark");
+    let left = scratch.0.join(format!(".v.tkeys.{}-3.tmp", std::process::id().wrapping_add(1)));
+    fs::write(&left, sealed("old")).expect("a temp of a dead write");
+    assert_eq!(resolve_pending(&path, &y), Some(RekeyCleanup::Done));
+    assert!(!left.exists(), "the temp file went first");
+    assert!(!marker_path(&path).exists());
+}
+
+/// ... and when one cannot be deleted, the damaged mark stays and the clean-up is reported as pending.
+#[test]
+fn a_damaged_mark_stays_while_a_temp_file_cannot_be_deleted() {
+    let scratch = Scratch::new("rekey-damaged-stuck");
+    let y = sealed("y");
+    let path = scratch.vault(&y);
+    fs::write(marker_path(&path), b"12345").expect("damaged mark");
+    let stuck = scratch.0.join(format!(".v.tkeys.{}-3.tmp", std::process::id().wrapping_add(1)));
+    fs::create_dir(&stuck).expect("folder in the way");
+    fs::write(stuck.join("inside"), b"keeps the folder").expect("fill folder");
+    assert!(cleanup_pending(&path), "the window is told before any unlock");
+    let cleanup = resolve_pending(&path, &y);
+    assert!(matches!(&cleanup, Some(RekeyCleanup::Pending(reasons)) if reasons.len() == 1), "{cleanup:?}");
+    assert!(marker_path(&path).exists(), "the mark stays");
+    assert!(cleanup_pending(&path), "and the window still warns");
+}
+
 /// A valid mark whose clean-up stays pending (a temp file that cannot go): the backup already has this
 /// vault's salt (an ordinary save wrote it under the new password), so every unlock leaves it as it is
 /// instead of rewriting the previous good state with the current one.
