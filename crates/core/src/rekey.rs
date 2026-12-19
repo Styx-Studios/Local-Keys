@@ -657,9 +657,39 @@ mod tests {
         assert!(marker_path(&path).exists());
     }
 
-    /// The temp name pattern is matched exactly, with the 40-character stem of long names.
+    /// Two vaults whose names share more than 40 characters, side by side: cleaning up after a password change of
+    /// one never deletes a temp file that may be the other's, in the name format of the version that wrote it.
+    #[test]
+    fn a_temp_file_that_may_be_another_vaults_is_never_deleted() {
+        let scratch = Scratch::new("rekey-long-names");
+        let prefix = "a-vault-with-a-name-longer-than-forty-characters";
+        let path = scratch.0.join(format!("{prefix}-one.tkeys"));
+        let current = sealed("old");
+        fs::write(&path, &current).expect("vault");
+        let other = scratch.0.join(format!("{prefix}-two.tkeys"));
+        let other_temp = vault_file::testing::live_temp(&other).name();
+        let stem: String = prefix.chars().take(40).collect();
+        // The format of 0.17.0 up to this change: the name cut at 40 characters, so it may be either vault's.
+        let ambiguous = format!(".{stem}.{}-7.tmp", std::process::id().wrapping_add(1));
+        for name in [&other_temp, &ambiguous] {
+            fs::write(scratch.0.join(name), sealed("old")).expect("seed temp");
+        }
+        let mine = vault_file::testing::live_temp(&path).name();
+        fs::write(scratch.0.join(&mine), sealed("old")).expect("a temp of this vault, left by a dead write");
+        let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
+        assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
+        let entries = scratch.entries();
+        assert!(entries.contains(&other_temp) && entries.contains(&ambiguous), "{entries:?}");
+        assert!(!entries.contains(&mine), "this vault's own temp file goes: {entries:?}");
+    }
+
+    /// The temp name pattern is matched exactly: today's names with the target's tag, and the older untagged ones
+    /// only when the name was not cut.
     #[test]
     fn only_exact_temp_names_are_taken_for_a_write_of_the_vault() {
+        let tagged = vault_file::temp_name("v.tkeys", 1);
+        assert!(vault_file::is_temp_of(&tagged, "v.tkeys"));
+        assert!(!vault_file::is_temp_of(&tagged, "w.tkeys"));
         assert!(vault_file::is_temp_of(".v.tkeys.12-3.tmp", "v.tkeys"));
         assert!(!vault_file::is_temp_of(".v.tkeys.bak.12-3.tmp", "v.tkeys"));
         assert!(!vault_file::is_temp_of(".v.tkeys.12-.tmp", "v.tkeys"));
@@ -667,7 +697,7 @@ mod tests {
         assert!(!vault_file::is_temp_of("v.tkeys.12-3.tmp", "v.tkeys"));
         let long = "a-vault-with-a-name-longer-than-forty-characters.tkeys";
         let stem: String = long.chars().take(40).collect();
-        assert!(vault_file::is_temp_of(&format!(".{stem}.7-1.tmp"), long));
+        assert!(!vault_file::is_temp_of(&format!(".{stem}.7-1.tmp"), long), "a cut untagged name may be another target's");
     }
 
     /// No mark: an unlock does nothing (the `.bak` of a vault replaced from the create dialog is kept).
