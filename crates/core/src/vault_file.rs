@@ -135,6 +135,19 @@ fn temp_stem(name: &str) -> String {
     name.chars().take(40).collect()
 }
 
+/// The process that wrote `candidate` when it is, exactly, the name of a temp file of a write to `target_name`
+/// (`.<stem>.<pid>-<n>.tmp`).
+pub(crate) fn temp_writer(candidate: &str, target_name: &str) -> Option<u32> {
+    let stem = temp_stem(target_name);
+    let rest = candidate.strip_prefix('.')?.strip_prefix(stem.as_str())?.strip_prefix('.')?.strip_suffix(".tmp")?;
+    let (pid, id) = rest.split_once('-')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(pid) || !digits(id) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
 /// A temp file this write owns. Dropped before the rename succeeded, it is removed.
 struct Staged {
     path: PathBuf,

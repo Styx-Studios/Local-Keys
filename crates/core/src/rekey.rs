@@ -25,7 +25,14 @@
 //! 4. the vault is read back and compared: failing or different, the vault is not known to be good, so the
 //!    old-password `.bak` (the only file known to be good) and the mark stay ([`RekeyCleanup::Unverified`]);
 //! 5. the `.bak` is replaced by the new vault (atomic write), or deleted when it cannot be;
-//! 6. the mark is removed.
+//! 6. temp files that earlier writes of the vault or of its `.bak` left behind when their process died
+//!    (`.<name>.<pid>-<n>.tmp`, exactly, from another process than this one) are deleted: they may hold the
+//!    vault under the old password. Another process still writing one would be a second copy of the app saving
+//!    the same vault with the old key at that very moment; its save then fails, which is what it should do;
+//! 7. the mark is removed, once 5 and 6 left nothing behind.
+//!
+//! Not handled: a `.bak` that is a symbolic or hard link. The rename replaces the name in this folder, not the
+//! file it pointed to, which keeps the old content; Local Keys never makes such links.
 
 use std::fs;
 use std::io;
@@ -168,6 +175,7 @@ fn clean_up(path: &Path, good: &[u8], steps: &RekeySteps<'_>) -> RekeyCleanup {
             }
         }
     }
+    problems.extend(remove_orphan_temps(path));
     if problems.is_empty() {
         let marker = marker_path(path);
         match fs::remove_file(&marker) {
@@ -177,6 +185,45 @@ fn clean_up(path: &Path, good: &[u8], steps: &RekeySteps<'_>) -> RekeyCleanup {
         }
     }
     if problems.is_empty() { RekeyCleanup::Done } else { RekeyCleanup::Pending(problems) }
+}
+
+/// Deletes the temp files of writes of the vault at `path` and of its `.bak` that another process left (see
+/// step 6 in the module's notes). Returns what could not be deleted or listed.
+fn remove_orphan_temps(path: &Path) -> Vec<String> {
+    let names: Vec<String> = [path.to_path_buf(), vault_file::backup_path(path)]
+        .iter()
+        .filter_map(|target| target.file_name().map(|name| name.to_string_lossy().to_string()))
+        .collect();
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) => return vec![format!("cannot list '{}' for left-over temporary files: {error}", folder.display())],
+    };
+    let mine = std::process::id();
+    let mut problems = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                problems.push(format!("cannot list '{}' for left-over temporary files: {error}", folder.display()));
+                continue;
+            }
+        };
+        let candidate = entry.file_name().to_string_lossy().to_string();
+        let orphan = names.iter().any(|name| vault_file::temp_writer(&candidate, name).is_some_and(|writer| writer != mine));
+        if !orphan {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => problems.push(format!("the left-over temporary file '{}' could not be deleted: {error}", entry.path().display())),
+        }
+    }
+    problems
 }
 
 #[cfg(test)]
@@ -370,6 +417,54 @@ mod tests {
         assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
         assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), second);
         assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    }
+
+    /// Temp files a dead process left from writes of the vault or of its `.bak` may hold the old password: the
+    /// change deletes them. Those of this process, and names that only look alike, stay.
+    #[test]
+    fn a_password_change_deletes_the_temp_files_dead_writes_left() {
+        let (scratch, path, current) = old_vault("rekey-temps");
+        let other = std::process::id().wrapping_add(1);
+        let mine = std::process::id();
+        let left = [format!(".v.tkeys.{other}-3.tmp"), format!(".v.tkeys.bak.{other}-0.tmp")];
+        let kept =
+            [format!(".v.tkeys.{mine}-9.tmp"), format!(".v.tkeys.{other}-3.tmp.keep"), format!(".w.tkeys.{other}-1.tmp"), "v.tkeys.tmp".into()];
+        for name in left.iter().chain(&kept) {
+            fs::write(scratch.0.join(name), sealed("old")).expect("seed temp");
+        }
+        let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
+        assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
+        let mut expected: Vec<String> = kept.to_vec();
+        expected.extend(["v.tkeys".to_string(), "v.tkeys.bak".to_string()]);
+        expected.sort();
+        assert_eq!(scratch.entries(), expected);
+    }
+
+    /// A left-over temp file that cannot be deleted (a folder with that name stands in for it) keeps the mark
+    /// and is reported, so the window warns and the next unlock tries again.
+    #[test]
+    fn a_temp_file_that_cannot_be_deleted_keeps_the_mark() {
+        let (scratch, path, current) = old_vault("rekey-temp-stuck");
+        let stuck = scratch.0.join(format!(".v.tkeys.{}-3.tmp", std::process::id().wrapping_add(1)));
+        fs::create_dir(&stuck).expect("folder in the way");
+        fs::write(stuck.join("inside"), b"keeps the folder").expect("fill folder");
+        let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
+        assert!(matches!(&rekeyed.cleanup, RekeyCleanup::Pending(reasons) if reasons.len() == 1), "{rekeyed:?}");
+        assert!(opens(&vault_file::backup_path(&path), "new"), "the backup was still replaced");
+        assert!(marker_path(&path).exists());
+    }
+
+    /// The temp name pattern is matched exactly, with the 40-character stem of long names.
+    #[test]
+    fn only_exact_temp_names_are_taken_for_a_write_of_the_vault() {
+        assert_eq!(vault_file::temp_writer(".v.tkeys.12-3.tmp", "v.tkeys"), Some(12));
+        assert_eq!(vault_file::temp_writer(".v.tkeys.bak.12-3.tmp", "v.tkeys"), None);
+        assert_eq!(vault_file::temp_writer(".v.tkeys.12-.tmp", "v.tkeys"), None);
+        assert_eq!(vault_file::temp_writer(".v.tkeys.a2-3.tmp", "v.tkeys"), None);
+        assert_eq!(vault_file::temp_writer("v.tkeys.12-3.tmp", "v.tkeys"), None);
+        let long = "a-vault-with-a-name-longer-than-forty-characters.tkeys";
+        let stem: String = long.chars().take(40).collect();
+        assert_eq!(vault_file::temp_writer(&format!(".{stem}.7-1.tmp"), long), Some(7));
     }
 
     /// No mark: an unlock does nothing (the `.bak` of a vault replaced from the create dialog is kept).
