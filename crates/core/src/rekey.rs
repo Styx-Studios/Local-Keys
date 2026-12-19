@@ -137,7 +137,7 @@ fn resolve_with(path: &Path, opened: &[u8], steps: &RekeySteps<'_>) -> Option<Re
     };
     // A mark that is not a list of salts is damaged: the clean-up is done rather than skipped.
     let applies = match crypto::read_salt(opened) {
-        Ok(salt) => listed.len() % crypto::SALT_BYTES != 0 || listed.chunks_exact(crypto::SALT_BYTES).any(|listed| listed == salt),
+        Ok(salt) => listed.len() % crypto::SALT_BYTES != 0 || lists(&listed, &salt),
         Err(_) => true,
     };
     applies.then(|| clean_up(path, opened, steps))
@@ -146,10 +146,15 @@ fn resolve_with(path: &Path, opened: &[u8], steps: &RekeySteps<'_>) -> Option<Re
 /// The mark's list with `salt` in it (once). A damaged list is replaced.
 fn with_salt(before: Option<&[u8]>, salt: &[u8]) -> Vec<u8> {
     let mut listed = before.filter(|listed| listed.len() % crypto::SALT_BYTES == 0).map(<[u8]>::to_vec).unwrap_or_default();
-    if !listed.chunks_exact(crypto::SALT_BYTES).any(|listed| listed == salt) {
+    if !lists(&listed, salt) {
         listed.extend_from_slice(salt);
     }
     listed
+}
+
+/// Whether the mark's list holds salt.
+fn lists(listed: &[u8], salt: &[u8]) -> bool {
+    listed.as_chunks::<{ crypto::SALT_BYTES }>().0.iter().any(|listed| listed.as_slice() == salt)
 }
 
 /// The vault write failed: the mark goes back to what it was (or away). Err: what could not be undone.
