@@ -105,10 +105,13 @@ fn rekey_with(path: &Path, bytes: &[u8], expect: Option<&Known>, steps: &RekeySt
         }
     }
     let marker = marker_path(path);
-    let before = match fs::read(&marker) {
-        Ok(listed) => Some(listed),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(SaveError::Io(format!("cannot read '{}': {error}; nothing was written", marker.display()))),
+    // A damaged mark is replaced by a list of this change's salt: this change cleans up whatever is beside the
+    // vault (a mark that cannot be replaced, a folder, stops the change here).
+    // What to put back if the vault cannot be written: the mark as it was (a damaged one too, when it is small).
+    let before = match read_mark(path) {
+        Mark::Listed(listed) => Some(listed),
+        Mark::Absent => None,
+        Mark::Damaged(_) => fs::metadata(&marker).ok().filter(|meta| meta.is_file() && meta.len() <= MARK_CAP).and_then(|_| fs::read(&marker).ok()),
     };
     vault_file::write_with(&marker, &with_salt(before.as_deref(), &salt), steps.mark)
         .map_err(|error| SaveError::Io(format!("cannot write '{}': {error}; nothing was written", marker.display())))?;
@@ -149,8 +152,19 @@ enum Mark {
     Damaged(String),
 }
 
+/// The largest mark read: thousands of salts, far more than any real one. A larger file is damaged and is not
+/// read (it would be read at every unlock).
+const MARK_CAP: u64 = 64 * 1024;
+
 fn read_mark(path: &Path) -> Mark {
     let marker = marker_path(path);
+    match fs::metadata(&marker) {
+        Ok(meta) if !meta.is_file() => return Mark::Damaged(format!("'{}' is not a file", marker.display())),
+        Ok(meta) if meta.len() > MARK_CAP => return Mark::Damaged(format!("'{}' is larger than any mark", marker.display())),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Mark::Absent,
+        Err(error) => return Mark::Damaged(format!("cannot read '{}': {error}", marker.display())),
+    }
     match fs::read(&marker) {
         Ok(listed) if listed.len() % crypto::SALT_BYTES == 0 => Mark::Listed(listed),
         Ok(_) => Mark::Damaged(format!("'{}' is not a list of salts", marker.display())),
@@ -343,6 +357,21 @@ mod tests {
         assert_eq!(resolve_pending(&path, &current), Some(RekeyCleanup::Done));
         assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), older, "the previous good state is kept");
         assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    }
+
+    /// A mark larger than any real one (a few salts) is not read whole at every unlock: it counts as damaged,
+    /// even when it would list this vault's salt, and so touches nothing.
+    #[test]
+    fn an_oversized_mark_is_damaged_and_not_read() {
+        let (_scratch, path, _) = old_vault("rekey-huge-mark");
+        let new = sealed("new");
+        fs::write(&path, &new).expect("vault rewritten");
+        let mut listed = vec![0; 64 * 1024];
+        listed.extend_from_slice(&crypto::read_salt(&new).expect("salt"));
+        fs::write(marker_path(&path), &listed).expect("huge mark");
+        let bak = fs::read(vault_file::backup_path(&path)).expect("bak");
+        assert!(matches!(resolve_pending(&path, &new), Some(RekeyCleanup::Pending(_))));
+        assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), bak, "nothing is touched");
     }
 
     /// A damaged mark and no backup: nothing old is there, so the mark goes.
