@@ -5775,33 +5775,126 @@ fn a_master_password_change_leaves_no_file_that_opens_with_the_old_password() {
     assert_eq!(files_opening_with(&dir, "senha-nova"), ["cofre.tkeys", "cofre.tkeys.bak"]);
 }
 
-/// The old backup can be neither replaced nor deleted (a folder with a file in it sits at its path): the change
-/// still completes and locks, and the window says a file under the old password is still there.
+/// Cheap Argon2 costs for the vaults these tests write (the real ones take minutes in a debug build).
+const CHEAP_KDF: crate::crypto::KdfParams = crate::crypto::KdfParams { m_cost: 8, t_cost: 1, p_cost: 1 };
+
+/// The vault at `path` (under "qa") re-encrypted under "senha-nova": what the `ChangeMaster` job returns.
+fn rekeyed_vault(path: &Path) -> Vec<u8> {
+    let plaintext = crate::crypto::decrypt_vault("qa", &std::fs::read(path).expect("vault")).expect("opens with the old password");
+    crate::crypto::create_vault_with("senha-nova", &plaintext, CHEAP_KDF).expect("re-encrypt").0
+}
+
+/// What `change_master` does once its job is back: the re-encrypted vault goes to the save thread.
+fn finish_rekey(harness: &mut Harness<'_, KeysApp>, path: &Path) {
+    harness.state_mut().write_wait = Some(crate::WriteWait::Rekey);
+    let renewed = crate::jobs::Renewed { path: path.display().to_string(), file: rekeyed_vault(path) };
+    let ctx = harness.ctx.clone();
+    harness.state_mut().apply_job(crate::jobs::JobResult::MasterChanged(Ok(renewed)), &ctx);
+}
+
+/// Types `password` on the lock screen and unlocks (the real job: the test vaults have cheap KDF costs).
+fn unlock_with(harness: &mut Harness<'_, KeysApp>, password: &str) {
+    harness.state_mut().master = password.into();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().unlock(&ctx);
+    wait_for_job(harness);
+}
+
+/// The window shows a line that says a file still opens with the old password.
+fn shows_old_password_warning(harness: &Harness<'_, KeysApp>) -> bool {
+    harness.query_by_label_contains("with the old password").is_some()
+}
+
+/// A folder holding a file, put where the `.bak` goes: on Windows the practical stand-in for a backup that can be
+/// neither rewritten (the rename onto a folder fails) nor deleted (`remove_file` refuses a folder).
+fn block_backup(path: &Path) -> PathBuf {
+    let backup = localkeys_core::vault_file::backup_path(path);
+    std::fs::create_dir(&backup).expect("folder in the way");
+    std::fs::write(backup.join("inside"), b"keeps the folder").expect("fill folder");
+    backup
+}
+
+/// The old backup can be neither replaced nor deleted: the change still completes and locks, and the warning that
+/// a file beside the vault opens with the old password stays through a wrong password and through the unlock, until
+/// an unlock finds the backup gone and finishes the clean-up.
 #[test]
-fn a_master_password_change_says_when_the_old_backup_could_not_be_removed() {
+fn the_old_backup_warning_stays_until_an_unlock_removes_the_backup() {
     let mut app = unlocked("rekey-stuck-backup", Prefs::new("en", ThemeMode::Dark));
     let dir = scratch("rekey-stuck-backup");
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     app.path = dir.join("cofre.tkeys").display().to_string();
     persist_now(&mut app);
     let path = PathBuf::from(&app.path);
-    let backup = localkeys_core::vault_file::backup_path(&path);
-    std::fs::create_dir(&backup).expect("folder in the way");
-    std::fs::write(backup.join("inside"), b"keeps the folder").expect("fill folder");
+    let backup = block_backup(&path);
     let mut harness = harness(app);
     harness.run_steps(2);
-    harness.state_mut().write_wait = Some(crate::WriteWait::Rekey);
-    let plaintext = crate::crypto::decrypt_vault("qa", &std::fs::read(&path).expect("vault")).expect("opens with the old password");
-    let params = crate::crypto::KdfParams { m_cost: 8, t_cost: 1, p_cost: 1 };
-    let file = crate::crypto::create_vault_with("senha-nova", &plaintext, params).expect("re-encrypt").0;
-    let ctx = harness.ctx.clone();
-    let renewed = crate::jobs::Renewed { path: path.display().to_string(), file };
-    harness.state_mut().apply_job(crate::jobs::JobResult::MasterChanged(Ok(renewed)), &ctx);
+    finish_rekey(&mut harness, &path);
     wait_writes_in(&mut harness);
     assert!(harness.state().locked(), "the change completed");
-    let err = harness.state().err.clone().unwrap_or_default();
-    assert!(err.starts_with(crate::save::STALE_BACKUP), "the window says the old backup is still there: {err:?}");
     assert!(crate::crypto::decrypt_vault("senha-nova", &std::fs::read(&path).expect("vault")).is_ok());
+    assert!(shows_old_password_warning(&harness), "the lock screen warns");
+    unlock_with(&mut harness, "errada");
+    assert!(harness.state().err.is_some(), "the wrong password is reported");
+    assert!(shows_old_password_warning(&harness), "the warning survives a wrong password");
+    unlock_with(&mut harness, "senha-nova");
+    assert!(!harness.state().locked(), "unlocked: {:?}", harness.state().err);
+    assert!(shows_old_password_warning(&harness), "the warning survives the unlock while the old backup is there");
+    harness.state_mut().lock();
+    harness.run_steps(2);
+    std::fs::remove_dir_all(&backup).expect("the person removes the folder");
+    unlock_with(&mut harness, "senha-nova");
+    assert!(!harness.state().locked());
+    assert!(!shows_old_password_warning(&harness), "the clean-up finished at the unlock");
+    assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new());
+    assert_eq!(files_opening_with(&dir, "senha-nova"), ["cofre.tkeys", "cofre.tkeys.bak"]);
+}
+
+/// The app died after the change rewrote the vault and before it replaced the backup: the vault opens with the
+/// new password, the old-password `.bak` and the mark of the unfinished change are beside it. The next unlock
+/// finishes the clean-up.
+#[test]
+fn an_unlock_finishes_a_password_change_cut_after_the_vault_was_rewritten() {
+    let dir = scratch("rekey-crash");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    let path = dir.join("cofre.tkeys");
+    let old = crate::crypto::create_vault_with("qa", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("old vault").0;
+    let new = crate::crypto::create_vault_with("senha-nova", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("new vault").0;
+    std::fs::write(&path, &new).expect("vault rewritten");
+    std::fs::write(localkeys_core::vault_file::backup_path(&path), &old).expect("old backup");
+    // The mark lists the salt (bytes 20..36 of the header) of the vault the change wrote.
+    std::fs::write(dir.join("cofre.tkeys.rekey"), &new[20..36]).expect("mark");
+    let mut app = app("rekey-crash", Prefs::new("en", ThemeMode::Dark));
+    app.path = path.display().to_string();
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    unlock_with(&mut harness, "senha-nova");
+    assert!(!harness.state().locked(), "unlocked: {:?}", harness.state().err);
+    assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new(), "the old-password backup is gone");
+    assert!(!dir.join("cofre.tkeys.rekey").exists(), "the mark is removed once the clean-up is done");
+    assert!(!shows_old_password_warning(&harness));
+}
+
+/// "Lock without saving" while the change is still being written, then unlock: the result arrives during the
+/// unlock and its warning is not wiped by the unlock.
+#[test]
+fn the_old_backup_warning_survives_locking_while_the_change_is_written() {
+    let mut app = unlocked("rekey-lock-midway", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("rekey-lock-midway");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let path = PathBuf::from(&app.path);
+    block_backup(&path);
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    finish_rekey(&mut harness, &path);
+    run_until_held(&mut harness);
+    harness.state_mut().lock();
+    hold.release();
+    unlock_with(&mut harness, "senha-nova");
+    assert!(!harness.state().locked(), "unlocked: {:?}", harness.state().err);
+    assert!(shows_old_password_warning(&harness), "the warning is still on screen after the unlock");
 }
 
 /// Sem caminho do cofre não há onde gravar: a edição é recusada com erro claro em vez de marcar o cofre como
