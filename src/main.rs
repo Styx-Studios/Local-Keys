@@ -1406,10 +1406,11 @@ struct KeysApp {
     rekey_path: Option<String>,
     /// The vault file whose master-password change left its clean-up unfinished, and what the window says about it.
     /// Kept apart from `err`: neither another error nor locking nor unlocking clears it, only a clean-up that finished
-    /// (at the change, or at a later unlock of that vault).
+    /// (at the change, or at a later unlock of that vault) or a check of the disk that finds nothing pending there.
     rekey_warning: Option<(String, String)>,
-    /// What the disk said, at the last check, about an unfinished clean-up of the vault at `rekey_checked`.
-    rekey_pending: bool,
+    /// The vault path the disk, at the last check, said has an unfinished clean-up (`None`: none). Shown only while
+    /// that path is the one on screen, so a path typed or picked meanwhile shows no warning of the previous one.
+    rekey_pending: Option<String>,
     /// The vault path the last check was about: a different one on screen triggers the next check.
     rekey_checked: Option<String>,
     /// The vaults whose clean-up orders wait in the write queue, in their order (the result names no path).
@@ -1588,7 +1589,7 @@ impl KeysApp {
             write_started: None,
             rekey_path: None,
             rekey_warning: None,
-            rekey_pending: false,
+            rekey_pending: None,
             rekey_checked: None,
             cleanup_paths: std::collections::VecDeque::new(),
             rekey_check: None,
@@ -2347,7 +2348,8 @@ impl KeysApp {
 
     /// Records how far the clean-up after a master-password change of the vault at `path` got: finished, the
     /// warning about that vault goes; unfinished, the warning says what is left (it survives errors, locking and
-    /// unlocking, see `rekey_warning`).
+    /// unlocking, see `rekey_warning`). The disk is read again after it: if it no longer backs the warning,
+    /// [`Self::apply_rekey_check`] takes it off too.
     fn note_rekey_cleanup(&mut self, path: &str, cleanup: &rekey::RekeyCleanup) {
         match cleanup {
             rekey::RekeyCleanup::Done => {
@@ -2417,7 +2419,7 @@ impl KeysApp {
         if path != self.path.trim() {
             return;
         }
-        self.rekey_pending = pending;
+        self.rekey_pending = pending.then(|| path.to_string());
         if !pending && self.rekey_warning.as_ref().is_some_and(|(warned, _)| warned == path) {
             self.rekey_warning = None;
         }
@@ -2427,7 +2429,7 @@ impl KeysApp {
     /// screen's path, or the open vault's): the detail of the last try when there is one, a general line when the
     /// app learned it from the disk only (it was restarted).
     fn rekey_warning_ui(&self, ui: &mut egui::Ui) {
-        if !self.rekey_pending {
+        if self.rekey_pending.as_deref() != Some(self.path.trim()) {
             return;
         }
         let detail = self.rekey_warning.as_ref().filter(|(path, _)| path == self.path.trim()).map(|(_, message)| message.as_str());
@@ -5922,7 +5924,7 @@ impl KeysApp {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(format!("{}: {e}", tr("Error"))).color(Skin::of(ui).danger));
         }
-        if self.rekey_pending {
+        if self.rekey_pending.as_deref() == Some(self.path.trim()) {
             ui.add_space(4.0);
             self.rekey_warning_ui(ui);
         }

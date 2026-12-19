@@ -425,6 +425,41 @@ fn a_cut_temp_name_with_no_other_target_beside_it_is_deleted() {
     assert!(!cut.exists());
 }
 
+/// A long name with both its legacy `<vault>.tmp` and an untagged 0.17.x temp file beside it: the legacy file
+/// is the vault's own, not a neighbour the cut name may belong to, so both go in one pass.
+#[test]
+fn a_legacy_temp_is_not_a_neighbour_of_a_cut_temp_name() {
+    let scratch = Scratch::new("rekey-cut-legacy");
+    let name = "a-vault-with-a-name-longer-than-forty-characters.tkeys";
+    let path = scratch.0.join(name);
+    let current = sealed("old");
+    fs::write(&path, &current).expect("vault");
+    let legacy = scratch.0.join(format!("{name}.tmp"));
+    let stem: String = name.chars().take(40).collect();
+    let cut = scratch.0.join(format!(".{stem}.{}-7.tmp", std::process::id().wrapping_add(1)));
+    for file in [&legacy, &cut] {
+        fs::write(file, sealed("old")).expect("seed temp");
+    }
+    let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
+    assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
+    assert!(!legacy.exists() && !cut.exists());
+}
+
+/// A clean-up queued at unlock runs later: if the vault on disk changed meanwhile (another salt), the bytes
+/// that opened prove nothing and nothing is touched.
+#[test]
+fn a_clean_up_with_bytes_the_disk_no_longer_holds_touches_nothing() {
+    let (_scratch, path, _) = old_vault("rekey-stale-bytes");
+    let opened = sealed("new");
+    fs::write(marker_path(&path), with_salt(None, &crypto::read_salt(&opened).expect("salt"))).expect("mark");
+    let later = sealed("later");
+    fs::write(&path, &later).expect("the vault changed since the unlock");
+    assert_eq!(resolve_pending(&path, &opened), None);
+    assert_eq!(fs::read(&path).expect("vault"), later);
+    assert!(opens(&vault_file::backup_path(&path), "old"), "the backup is not touched");
+    assert!(marker_path(&path).exists(), "the mark stays");
+}
+
 /// A name of exactly 40 characters is not cut, but a longer name starting with it would have been cut to the same
 /// untagged temp name in 0.17.x: with no such file beside it (its own `.bak` and mark do not count), the temp
 /// file is its own and goes.

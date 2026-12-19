@@ -40,7 +40,8 @@
 //!    up to 0.16 wrote the vault through it) and `.<stem>.<pid>-<n>.tmp` (0.17.x, before the tag). That last one
 //!    is ours alone for a name shorter than 40 characters; for a longer one, cut to the same stem as any name
 //!    that starts alike, it goes only when no other file in the folder starts with those 40 characters (this
-//!    vault, its `.bak`, its mark and temp files aside), and is otherwise left and reported (`Pending`). Only the temp files a write of this process holds right now are skipped
+//!    vault, its `.bak`, its mark, its legacy `<vault>.tmp` and temp files aside), and is otherwise left and
+//!    reported (`Pending`). Only the temp files a write of this process holds right now are skipped
 //!    (`vault_file::is_live_temp`), whatever the pid in the name: a dead process's pid can come back, and a temp
 //!    file whose removal failed is dead too. Another process still writing one would be a second copy of the
 //!    app saving the same vault with the old key at that very moment; its save then fails, as it should;
@@ -102,7 +103,9 @@ pub fn save_rekeyed(path: &Path, bytes: &[u8], expect: Option<&Known>) -> Result
 
 /// After an unlock: `opened` are the bytes of the vault at `path` that just decrypted. When a change of the
 /// master password that wrote this vault left its clean-up unfinished (its mark lists this vault's salt), the
-/// clean-up is done now, with `opened` as the backup. `None`: nothing pending for this vault.
+/// clean-up is done now, with `opened` as the backup; a `.bak` that already has this vault's salt (an ordinary
+/// save wrote it) is kept as it is. A damaged mark replaces no backup (see `damaged_mark`). `None`: no mark, or
+/// the vault on disk no longer has the salt of `opened` (it changed since the unlock), so nothing was touched.
 pub fn resolve_pending(path: &Path, opened: &[u8]) -> Option<RekeyCleanup> {
     resolve_with(path, opened, &REAL)
 }
@@ -187,7 +190,16 @@ fn pending_with(path: &Path, header_salt: fn(&Path) -> Option<HeaderSalt>) -> bo
 
 fn resolve_with(path: &Path, opened: &[u8], steps: &RekeySteps<'_>) -> Option<RekeyCleanup> {
     let salt = crypto::read_salt(opened).ok()?;
-    match read_mark(path) {
+    let mark = read_mark(path);
+    if matches!(mark, Mark::Absent) {
+        return None;
+    }
+    // The clean-up may run a while after the unlock (it waits its turn on the write thread): when the vault on
+    // disk is no longer the one that opened (another salt, or gone), `opened` proves nothing and nothing is touched.
+    if header_salt(path) != Some(HeaderSalt::Salt(salt)) {
+        return None;
+    }
+    match mark {
         Mark::Absent => None,
         Mark::Listed(listed) => lists(&listed, &salt).then(|| clean_up(path, opened, steps)),
         Mark::Damaged(reason) => Some(damaged_mark(path, &salt, &reason)),
@@ -357,7 +369,14 @@ fn sweep_temps(path: &Path, remove: fn(&Path) -> io::Result<()>) -> Vec<String> 
         }
         Err(error) => return vec![format!("cannot list '{}' for left-over temporary files: {error}", folder.display())],
     }
-    let ours: Vec<String> = names.iter().cloned().chain(marker_path(path).file_name().map(|name| name.to_string_lossy().to_string())).collect();
+    // This vault's own files, never taken for the other target of a cut temp name: the vault, its `.bak`, its mark
+    // and its legacy `<vault>.tmp` (gone in this same pass, but listed before it went).
+    let ours: Vec<String> = names
+        .iter()
+        .cloned()
+        .chain(marker_path(path).file_name().map(|name| name.to_string_lossy().to_string()))
+        .chain(names.first().map(|vault| format!("{vault}.tmp")))
+        .collect();
     for candidate in &listed {
         // Up to 0.16 the vault was written through `<vault>.tmp` (and its `.bak` copied with no temp file).
         let legacy = names.first().is_some_and(|vault| candidate.strip_suffix(".tmp") == Some(vault.as_str()));

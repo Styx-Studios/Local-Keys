@@ -5991,6 +5991,30 @@ fn an_unlock_with_nothing_pending_clears_a_stale_warning() {
     assert!(!shows_old_password_warning(&mut harness), "nothing is pending any more");
 }
 
+/// The warning is on for vault P and the person moves to path Q: the line about P is not shown for Q, not even
+/// before the check of Q comes back (or while Q is still being typed and no check runs).
+#[test]
+fn the_old_backup_warning_is_not_shown_for_another_path() {
+    let dir = scratch("rekey-other-path");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    let path = dir.join("cofre.tkeys");
+    let old = crate::crypto::create_vault_with("qa", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("old vault").0;
+    let new = crate::crypto::create_vault_with("senha-nova", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("new vault").0;
+    std::fs::write(&path, &new).expect("vault rewritten");
+    std::fs::write(localkeys_core::vault_file::backup_path(&path), &old).expect("old backup");
+    std::fs::write(localkeys_core::rekey::marker_path(&path), crate::crypto::read_salt(&new).expect("salt")).expect("mark");
+    let mut app = app("rekey-other-path", Prefs::new("en", ThemeMode::Dark));
+    app.path = path.display().to_string();
+    let mut harness = harness(app);
+    assert!(shows_old_password_warning(&mut harness), "on for P");
+    let other = dir.join("outro.tkeys").display().to_string();
+    harness.state_mut().path = other.clone();
+    // As while Q is typed: no check of Q has run yet.
+    harness.state_mut().rekey_checked = Some(other);
+    harness.run_steps(1);
+    assert!(harness.query_by_label_contains("with the old password").is_none(), "not shown for Q");
+}
+
 /// The quick unlock found a pending clean-up: it goes to the write thread, not done on the thread that opens the
 /// window, and its result reaches the window.
 #[test]
