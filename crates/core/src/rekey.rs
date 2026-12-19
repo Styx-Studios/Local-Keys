@@ -129,19 +129,74 @@ fn rekey_with(path: &Path, bytes: &[u8], expect: Option<&Known>, steps: &RekeySt
 }
 
 fn resolve_with(path: &Path, opened: &[u8], steps: &RekeySteps<'_>) -> Option<RekeyCleanup> {
-    let marker = marker_path(path);
-    let listed = match fs::read(&marker) {
-        Ok(listed) => listed,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(RekeyCleanup::Pending(vec![format!("cannot read '{}': {error}", marker.display())])),
-    };
-    // A mark that is not a list of salts is damaged: the clean-up is done rather than skipped.
-    let applies = match crypto::read_salt(opened) {
-        Ok(salt) => listed.len() % crypto::SALT_BYTES != 0 || lists(&listed, &salt),
-        Err(_) => true,
-    };
-    applies.then(|| clean_up(path, opened, steps))
+    let salt = crypto::read_salt(opened).ok()?;
+    match read_mark(path) {
+        Mark::Absent => None,
+        Mark::Listed(listed) => lists(&listed, &salt).then(|| clean_up(path, opened, steps)),
+        Mark::Damaged(reason) => Some(damaged_mark(path, &salt, &reason)),
+    }
 }
+
+/// What the mark beside a vault holds.
+enum Mark {
+    Absent,
+    /// A list of salts.
+    Listed(Vec<u8>),
+    /// Not a list of salts, or unreadable (the reason says which): it proves nothing about the backup.
+    Damaged(String),
+}
+
+fn read_mark(path: &Path) -> Mark {
+    let marker = marker_path(path);
+    match fs::read(&marker) {
+        Ok(listed) if listed.len() % crypto::SALT_BYTES == 0 => Mark::Listed(listed),
+        Ok(_) => Mark::Damaged(format!("'{}' is not a list of salts", marker.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Mark::Absent,
+        Err(error) => Mark::Damaged(format!("cannot read '{}': {error}", marker.display())),
+    }
+}
+
+/// A damaged mark proves nothing, so no file is touched: the backup may as well be the only copy of another
+/// vault (the create dialog's "Replace" keeps one). With no backup, or one of this very vault (its salt), there
+/// is nothing old beside the vault and the mark goes; otherwise the person decides.
+fn damaged_mark(path: &Path, salt: &[u8; crypto::SALT_BYTES], reason: &str) -> RekeyCleanup {
+    let backup = vault_file::backup_path(path);
+    if backup_salt(&backup).is_some_and(|found| found != BackupSalt::Same(*salt)) {
+        return RekeyCleanup::Pending(vec![format!(
+            "the mark of an unfinished password change is damaged ({reason}), so the backup '{}' was left as it is; it may open with an older password: if you do not need that backup, delete it and the mark",
+            backup.display()
+        )]);
+    }
+    let marker = marker_path(path);
+    match fs::remove_file(&marker) {
+        Ok(()) => RekeyCleanup::Done,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => RekeyCleanup::Done,
+        Err(error) => RekeyCleanup::Pending(vec![format!("the damaged mark '{}' could not be removed ({reason}): {error}", marker.display())]),
+    }
+}
+
+/// The salt in the header of the file at `backup`: `None` when there is no file.
+#[derive(Debug, PartialEq, Eq)]
+enum BackupSalt {
+    Same([u8; crypto::SALT_BYTES]),
+    /// Another salt, or a header that cannot be read (not a vault, a folder, refused).
+    Other,
+}
+
+fn backup_salt(backup: &Path) -> Option<BackupSalt> {
+    use std::io::Read;
+    // The header is at the start: no need to read a large vault whole.
+    let mut header = Vec::with_capacity(HEADER_BYTES);
+    let read = fs::File::open(backup).and_then(|file| file.take(HEADER_BYTES as u64).read_to_end(&mut header));
+    match read {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(BackupSalt::Other),
+        Ok(_) => Some(crypto::read_salt(&header).map_or(BackupSalt::Other, BackupSalt::Same)),
+    }
+}
+
+/// Enough of a `.tkeys` file to hold its header.
+const HEADER_BYTES: usize = 64;
 
 /// The mark's list with `salt` in it (once). A damaged list is replaced.
 fn with_salt(before: Option<&[u8]>, salt: &[u8]) -> Vec<u8> {
@@ -171,7 +226,11 @@ fn put_back(marker: &Path, before: Option<&[u8]>) -> Result<(), String> {
 fn clean_up(path: &Path, good: &[u8], steps: &RekeySteps<'_>) -> RekeyCleanup {
     let mut problems = Vec::new();
     let backup = vault_file::backup_path(path);
-    if let Err(write_error) = vault_file::write_with(&backup, good, steps.backup) {
+    // A backup with the salt of the vault was written under the new password (every save of a session keeps the
+    // session's salt): it is the previous good state and stays. Any other backup, or none, is replaced.
+    let current = crypto::read_salt(good).ok().map(BackupSalt::Same);
+    let keep = current.is_some() && backup_salt(&backup) == current;
+    if !keep && let Err(write_error) = vault_file::write_with(&backup, good, steps.backup) {
         match fs::remove_file(&backup) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -244,6 +303,69 @@ mod tests {
 
     fn opens(path: &Path, password: &str) -> bool {
         fs::read(path).is_ok_and(|bytes| crypto::decrypt_vault(password, &bytes).is_ok())
+    }
+
+    /// Two states of one vault under `password`, sealed by one session (one salt), as two ordinary saves are.
+    fn two_states(password: &str) -> (Vec<u8>, Vec<u8>) {
+        let (first, session) = crypto::create_vault_with(password, b"{}", CHEAP).expect("test vault");
+        (first, session.seal(br#"{"items":[]}"#).expect("second state"))
+    }
+
+    /// The proven case: "Replace" in the create dialog kept the old vault X, the only copy of it, as `.bak`; a
+    /// damaged mark (cut by a sync client, or planted) sits beside the new vault Y. Unlocking Y touches nothing.
+    #[test]
+    fn a_damaged_mark_never_overwrites_a_backup_of_another_vault() {
+        let scratch = Scratch::new("rekey-damaged-other");
+        let y = sealed("y");
+        let path = scratch.vault(&y);
+        let x = sealed("x");
+        fs::write(vault_file::backup_path(&path), &x).expect("the replaced vault");
+        fs::write(marker_path(&path), b"12345").expect("damaged mark");
+        let result = resolve_pending(&path, &y);
+        assert!(matches!(&result, Some(RekeyCleanup::Pending(reasons)) if reasons.len() == 1), "{result:?}");
+        assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), x, "the only copy of X is kept");
+        assert_eq!(fs::read(marker_path(&path)).expect("mark"), b"12345", "nothing is touched");
+    }
+
+    /// A damaged mark with a backup of this very vault (its salt): nothing old is there, so the mark goes.
+    #[test]
+    fn a_damaged_mark_beside_a_backup_of_this_vault_is_removed() {
+        let scratch = Scratch::new("rekey-damaged-same");
+        let (older, current) = two_states("y");
+        let path = scratch.vault(&current);
+        fs::write(vault_file::backup_path(&path), &older).expect("bak of an ordinary save");
+        fs::write(marker_path(&path), b"12345").expect("damaged mark");
+        assert_eq!(resolve_pending(&path, &current), Some(RekeyCleanup::Done));
+        assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), older, "the previous good state is kept");
+        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    }
+
+    /// A damaged mark and no backup: nothing old is there, so the mark goes.
+    #[test]
+    fn a_damaged_mark_without_a_backup_is_removed() {
+        let scratch = Scratch::new("rekey-damaged-none");
+        let y = sealed("y");
+        let path = scratch.vault(&y);
+        fs::write(marker_path(&path), b"12345").expect("damaged mark");
+        assert_eq!(resolve_pending(&path, &y), Some(RekeyCleanup::Done));
+        assert_eq!(scratch.entries(), ["v.tkeys"]);
+    }
+
+    /// A valid mark whose clean-up stays pending (a temp file that cannot go): the backup already has this
+    /// vault's salt (an ordinary save wrote it under the new password), so every unlock leaves it as it is
+    /// instead of rewriting the previous good state with the current one.
+    #[test]
+    fn an_unlock_keeps_a_backup_that_already_has_the_new_password() {
+        let scratch = Scratch::new("rekey-same-salt");
+        let (older, current) = two_states("new");
+        let path = scratch.vault(&current);
+        fs::write(vault_file::backup_path(&path), &older).expect("bak of an ordinary save");
+        fs::write(marker_path(&path), crypto::read_salt(&current).expect("salt")).expect("mark");
+        let stuck = scratch.0.join(format!(".v.tkeys.{}-3.tmp", std::process::id().wrapping_add(1)));
+        fs::create_dir(&stuck).expect("folder in the way");
+        fs::write(stuck.join("inside"), b"keeps the folder").expect("fill folder");
+        assert!(matches!(resolve_pending(&path, &current), Some(RekeyCleanup::Pending(_))));
+        assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), older, "the previous good state is kept");
     }
 
     /// A vault under "old" with an older state, also under "old", in `.bak`.
