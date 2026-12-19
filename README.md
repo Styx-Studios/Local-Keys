@@ -69,7 +69,10 @@ What is planned or missing is in the [roadmap](ROADMAP.md).
   test vaults.
 - **Writes are careful.** The vault is written to a temporary file, flushed to disk and then renamed, and
   fields the app does not know are kept as they are. On the desktop, before each save the previous state,
-  checked to be the vault this session opened or wrote, is kept as `<vault>.tkeys.bak`. A change made to
+  checked to be the vault this session opened or wrote, is kept as `<vault>.tkeys.bak`. Changing the master
+  password replaces that backup with a copy of the re-encrypted vault once it is written and read back, so no
+  file beside the vault still opens with the old password (if the backup can be neither replaced nor deleted,
+  the app says so). A change made to
   the file by another program or device is detected before saving instead of being overwritten silently.
   On the desktop, when the file is another copy of the same vault (for example the phone's copy delivered
   by a sync client), the save merges it with your changes, keeps the version it found as the backup and
