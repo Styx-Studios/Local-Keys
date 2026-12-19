@@ -5875,6 +5875,62 @@ fn an_unlock_finishes_a_password_change_cut_after_the_vault_was_rewritten() {
     assert!(!shows_old_password_warning(&harness));
 }
 
+/// Another program changed the vault while the new password was being derived: the change writes nothing (the
+/// vault keeps what the other program wrote, the backup keeps the old password, no mark is made) and the vault
+/// stays open with the old key, not locked.
+#[test]
+fn a_password_change_over_a_vault_changed_on_disk_writes_nothing_and_keeps_the_session() {
+    let mut app = unlocked("rekey-changed-on-disk", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("rekey-changed-on-disk");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    wait_writes(&mut app);
+    let path = PathBuf::from(&app.path);
+    let renewed = crate::jobs::Renewed { path: path.display().to_string(), file: rekeyed_vault(&path) };
+    std::fs::write(&path, b"written by another program").expect("outside write");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().write_wait = Some(crate::WriteWait::Rekey);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().apply_job(crate::jobs::JobResult::MasterChanged(Ok(renewed)), &ctx);
+    wait_writes_in(&mut harness);
+    assert!(!harness.state().locked(), "nothing was changed, so nothing is locked");
+    assert!(harness.state().session.is_some(), "the session with the old key stays");
+    assert!(harness.state().err.is_some(), "the refusal is said");
+    assert!(harness.state().quick_invalidated.is_empty(), "the quick-unlock key still fits the vault");
+    assert_eq!(std::fs::read(&path).expect("vault"), b"written by another program");
+    assert_eq!(files_opening_with(&dir, "qa"), ["cofre.tkeys.bak"]);
+    assert!(!dir.join("cofre.tkeys.rekey").exists(), "no mark for a change that wrote nothing");
+}
+
+/// The change finishes after the vault was locked, and its backup could be neither replaced nor deleted: the lock
+/// screen still warns, and the quick-unlock key is still invalidated.
+#[test]
+fn a_late_password_change_with_a_stuck_backup_still_warns() {
+    let mut app = unlocked("rekey-late-stuck", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("rekey-late-stuck");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let path = PathBuf::from(&app.path);
+    block_backup(&path);
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    finish_rekey(&mut harness, &path);
+    run_until_held(&mut harness);
+    harness.state_mut().lock();
+    hold.release();
+    wait_writes_in(&mut harness);
+    assert!(harness.state().locked());
+    assert_eq!(harness.state().quick_invalidated, vec![path.display().to_string()]);
+    assert!(crate::crypto::decrypt_vault("senha-nova", &std::fs::read(&path).expect("vault")).is_ok());
+    assert!(shows_old_password_warning(&harness), "the lock screen warns");
+}
+
 /// "Lock without saving" while the change is still being written, then unlock: the result arrives during the
 /// unlock and its warning is not wiped by the unlock.
 #[test]
