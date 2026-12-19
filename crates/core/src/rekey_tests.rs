@@ -339,7 +339,8 @@ fn a_temp_file_that_cannot_be_deleted_keeps_the_mark() {
 }
 
 /// Two vaults whose names share more than 40 characters, side by side: cleaning up after a password change of
-/// one never deletes a temp file that may be the other's, in the name format of the version that wrote it.
+/// one never deletes a temp file that may be the other's. A tagged one is plainly the other's and is left; an
+/// untagged one of 0.17.x (its name cut at 40 characters) may be either's, so it is left and reported.
 #[test]
 fn a_temp_file_that_may_be_another_vaults_is_never_deleted() {
     let scratch = Scratch::new("rekey-long-names");
@@ -348,9 +349,9 @@ fn a_temp_file_that_may_be_another_vaults_is_never_deleted() {
     let current = sealed("old");
     fs::write(&path, &current).expect("vault");
     let other = scratch.0.join(format!("{prefix}-two.tkeys"));
+    fs::write(&other, sealed("other")).expect("the other vault");
     let other_temp = vault_file::testing::live_temp(&other).name();
     let stem: String = prefix.chars().take(40).collect();
-    // The format of 0.17.0 up to this change: the name cut at 40 characters, so it may be either vault's.
     let ambiguous = format!(".{stem}.{}-7.tmp", std::process::id().wrapping_add(1));
     for name in [&other_temp, &ambiguous] {
         fs::write(scratch.0.join(name), sealed("old")).expect("seed temp");
@@ -358,27 +359,61 @@ fn a_temp_file_that_may_be_another_vaults_is_never_deleted() {
     let mine = vault_file::testing::live_temp(&path).name();
     fs::write(scratch.0.join(&mine), sealed("old")).expect("a temp of this vault, left by a dead write");
     let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
-    assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
-    let entries = scratch.entries();
-    assert!(entries.contains(&other_temp) && entries.contains(&ambiguous), "{entries:?}");
-    assert!(!entries.contains(&mine), "this vault's own temp file goes: {entries:?}");
+    assert!(matches!(&rekeyed.cleanup, RekeyCleanup::Pending(reasons) if reasons.len() == 1 && reasons[0].contains(&ambiguous)), "{rekeyed:?}");
+    assert!(scratch.0.join(&other_temp).exists() && scratch.0.join(&ambiguous).exists(), "neither is deleted");
+    assert!(!scratch.0.join(&mine).exists(), "this vault's own temp file goes");
+    assert!(marker_path(&path).exists(), "the clean-up stays pending");
 }
 
+/// An untagged temp file of 0.17.x for a name cut at 40 characters, with no other file in the folder whose name
+/// starts the same: no other target is possible, so it goes.
+#[test]
+fn a_cut_temp_name_with_no_other_target_beside_it_is_deleted() {
+    let scratch = Scratch::new("rekey-cut-alone");
+    let path = scratch.0.join("a-vault-with-a-name-longer-than-forty-characters.tkeys");
+    let current = sealed("old");
+    fs::write(&path, &current).expect("vault");
+    let stem: String = "a-vault-with-a-name-longer-than-forty-characters".chars().take(40).collect();
+    let cut = scratch.0.join(format!(".{stem}.{}-7.tmp", std::process::id().wrapping_add(1)));
+    fs::write(&cut, sealed("old")).expect("seed temp");
+    let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
+    assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
+    assert!(!cut.exists());
+}
+
+/// A name of exactly 40 characters is not cut, but a longer name starting with it would have been cut to the same
+/// untagged temp name in 0.17.x: with no such file beside it (its own `.bak` and mark do not count), the temp
+/// file is its own and goes.
+#[test]
+fn an_untagged_temp_of_a_forty_character_name_is_deleted() {
+    let scratch = Scratch::new("rekey-forty");
+    let name = format!("{}.tkeys", "v".repeat(34));
+    assert_eq!(name.chars().count(), 40);
+    let path = scratch.0.join(&name);
+    let current = sealed("old");
+    fs::write(&path, &current).expect("vault");
+    fs::write(vault_file::backup_path(&path), sealed("old")).expect("its own backup");
+    let untagged = scratch.0.join(format!(".{name}.{}-7.tmp", std::process::id().wrapping_add(1)));
+    fs::write(&untagged, sealed("old")).expect("seed temp");
+    let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
+    assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
+    assert!(!untagged.exists());
+}
 /// The temp name pattern is matched exactly: today's names with the target's tag, and the older untagged ones
 /// only when the name was not cut.
 #[test]
 fn only_exact_temp_names_are_taken_for_a_write_of_the_vault() {
     let tagged = vault_file::temp_name("v.tkeys", 1);
-    assert!(vault_file::is_temp_of(&tagged, "v.tkeys"));
-    assert!(!vault_file::is_temp_of(&tagged, "w.tkeys"));
-    assert!(vault_file::is_temp_of(".v.tkeys.12-3.tmp", "v.tkeys"));
-    assert!(!vault_file::is_temp_of(".v.tkeys.bak.12-3.tmp", "v.tkeys"));
-    assert!(!vault_file::is_temp_of(".v.tkeys.12-.tmp", "v.tkeys"));
-    assert!(!vault_file::is_temp_of(".v.tkeys.a2-3.tmp", "v.tkeys"));
-    assert!(!vault_file::is_temp_of("v.tkeys.12-3.tmp", "v.tkeys"));
+    assert_eq!(vault_file::temp_of(&tagged, "v.tkeys"), TempOf::Yes);
+    assert_eq!(vault_file::temp_of(&tagged, "w.tkeys"), TempOf::No);
+    assert_eq!(vault_file::temp_of(".v.tkeys.12-3.tmp", "v.tkeys"), TempOf::Yes);
+    assert_eq!(vault_file::temp_of(".v.tkeys.bak.12-3.tmp", "v.tkeys"), TempOf::No);
+    assert_eq!(vault_file::temp_of(".v.tkeys.12-.tmp", "v.tkeys"), TempOf::No);
+    assert_eq!(vault_file::temp_of(".v.tkeys.a2-3.tmp", "v.tkeys"), TempOf::No);
+    assert_eq!(vault_file::temp_of("v.tkeys.12-3.tmp", "v.tkeys"), TempOf::No);
     let long = "a-vault-with-a-name-longer-than-forty-characters.tkeys";
     let stem: String = long.chars().take(40).collect();
-    assert!(!vault_file::is_temp_of(&format!(".{stem}.7-1.tmp"), long), "a cut untagged name may be another target's");
+    assert_eq!(vault_file::temp_of(&format!(".{stem}.7-1.tmp"), long), TempOf::Ambiguous, "a cut untagged name may be another target's");
 }
 
 /// No mark: an unlock does nothing (the `.bak` of a vault replaced from the create dialog is kept).

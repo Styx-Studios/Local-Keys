@@ -133,7 +133,7 @@ pub(crate) fn write_with(path: &Path, bytes: &[u8], steps: &Steps) -> io::Result
 /// target's name is near the length limit of a file name.
 const STEM_CHARS: usize = 40;
 
-fn temp_stem(name: &str) -> String {
+pub(crate) fn temp_stem(name: &str) -> String {
     name.chars().take(STEM_CHARS).collect()
 }
 
@@ -147,23 +147,39 @@ pub(crate) fn temp_name(target_name: &str, id: u64) -> String {
     format!(".{}.{}.{}-{id}.tmp", temp_stem(target_name), target_tag(target_name), std::process::id())
 }
 
-/// Whether `candidate` is, exactly, the name of a temp file of a write to `target_name` and of no other target:
-/// `.<stem>.<tag>.<pid>-<n>.tmp`, or the format before the tag (`.<stem>.<pid>-<n>.tmp`, from 0.17.0 on) when
-/// the stem is the whole name. A cut name could be another target's that starts the same: never taken.
-pub(crate) fn is_temp_of(candidate: &str, target_name: &str) -> bool {
+/// Whether a file name is a temp file of a write to a target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TempOf {
+    No,
+    /// Of this target and of no other.
+    Yes,
+    /// Of this target, or of another whose name starts with the same 40 characters: an untagged name of
+    /// 0.17.x (`.<stem>.<pid>-<n>.tmp`) for a name of 40 characters or more, cut to the same stem.
+    Ambiguous,
+}
+
+/// Whether `candidate` is, exactly, the name of a temp file of a write to `target_name`: `.<stem>.<tag>.<pid>-<n>.tmp`
+/// (today's), or `.<stem>.<pid>-<n>.tmp` (0.17.x, before the tag), which is this target's alone only when its name
+/// is shorter than the cut.
+pub(crate) fn temp_of(candidate: &str, target_name: &str) -> TempOf {
     let stem = temp_stem(target_name);
     let Some(rest) = candidate.strip_prefix('.').and_then(|rest| rest.strip_prefix(stem.as_str())).and_then(|rest| rest.strip_prefix('.')) else {
-        return false;
+        return TempOf::No;
     };
     let pid_and_count = |rest: &str| {
         let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
         rest.strip_suffix(".tmp").and_then(|rest| rest.split_once('-')).is_some_and(|(pid, id)| digits(pid) && digits(id))
     };
     if let Some(rest) = rest.strip_prefix(target_tag(target_name).as_str()).and_then(|rest| rest.strip_prefix('.')) {
-        return pid_and_count(rest);
+        return if pid_and_count(rest) { TempOf::Yes } else { TempOf::No };
     }
-    target_name.chars().count() < STEM_CHARS && pid_and_count(rest)
+    match pid_and_count(rest) {
+        false => TempOf::No,
+        true if target_name.chars().count() < STEM_CHARS => TempOf::Yes,
+        true => TempOf::Ambiguous,
+    }
 }
+
 /// The temp files writes of this process hold right now, by file name. A name is unique within the process
 /// (the counter in [`Staged::create`] is shared by every thread), so the name alone tells a live temp file from
 /// a dead one, wherever the folder is and however its path is spelled.

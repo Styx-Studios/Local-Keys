@@ -35,10 +35,12 @@
 //!    old-password `.bak` (the only file known to be good) and the mark stay ([`RekeyCleanup::Unverified`]);
 //! 5. the `.bak` is replaced by the new vault (atomic write), or deleted when it cannot be;
 //! 6. temp files that earlier writes of the vault or of its `.bak` left behind are deleted: they may hold the
-//!    vault under the old password. Names are matched exactly and only when they cannot be another target's:
-//!    `.<stem>.<tag>.<pid>-<n>.tmp` (today's, the tag tells the whole name), `.<name>.<pid>-<n>.tmp` (0.17.0 up
-//!    to the tag) only for a name not cut at 40 characters, and `<vault>.tmp`, which versions up to 0.16 wrote
-//!    the vault through. Only the temp files a write of this process holds right now are skipped
+//!    vault under the old password. Names are matched exactly and never deleted when they may be another
+//!    target's: `.<stem>.<tag>.<pid>-<n>.tmp` (today's, the tag tells the whole name), `<vault>.tmp` (versions
+//!    up to 0.16 wrote the vault through it) and `.<stem>.<pid>-<n>.tmp` (0.17.x, before the tag). That last one
+//!    is ours alone for a name shorter than 40 characters; for a longer one, cut to the same stem as any name
+//!    that starts alike, it goes only when no other file in the folder starts with those 40 characters (this
+//!    vault, its `.bak`, its mark and temp files aside), and is otherwise left and reported (`Pending`). Only the temp files a write of this process holds right now are skipped
 //!    (`vault_file::is_live_temp`), whatever the pid in the name: a dead process's pid can come back, and a temp
 //!    file whose removal failed is dead too. Another process still writing one would be a second copy of the
 //!    app saving the same vault with the old key at that very moment; its save then fails, as it should;
@@ -53,7 +55,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::crypto;
-use crate::vault_file::{self, Known, SYSTEM, SaveError, Steps};
+use crate::vault_file::{self, Known, SYSTEM, SaveError, Steps, TempOf};
 
 /// Where the mark of an unfinished master-password change lives: `<file>.rekey` beside the vault.
 pub fn marker_path(path: &Path) -> PathBuf {
@@ -320,31 +322,52 @@ fn remove_orphan_temps(path: &Path) -> Vec<String> {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let entries = match fs::read_dir(&folder) {
-        Ok(entries) => entries,
-        Err(error) => return vec![format!("cannot list '{}' for left-over temporary files: {error}", folder.display())],
-    };
+    let mut listed = Vec::new();
     let mut problems = Vec::new();
-
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                problems.push(format!("cannot list '{}' for left-over temporary files: {error}", folder.display()));
-                continue;
+    match fs::read_dir(&folder) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => listed.push(entry.file_name().to_string_lossy().to_string()),
+                    Err(error) => problems.push(format!("cannot list '{}' for left-over temporary files: {error}", folder.display())),
+                }
             }
-        };
-        let candidate = entry.file_name().to_string_lossy().to_string();
+        }
+        Err(error) => return vec![format!("cannot list '{}' for left-over temporary files: {error}", folder.display())],
+    }
+    let ours: Vec<String> = names.iter().cloned().chain(marker_path(path).file_name().map(|name| name.to_string_lossy().to_string())).collect();
+    for candidate in &listed {
         // Up to 0.16 the vault was written through `<vault>.tmp` (and its `.bak` copied with no temp file).
         let legacy = names.first().is_some_and(|vault| candidate.strip_suffix(".tmp") == Some(vault.as_str()));
-        let orphan = (legacy || names.iter().any(|name| vault_file::is_temp_of(&candidate, name))) && !vault_file::is_live_temp(&entry.file_name());
-        if !orphan {
+        let found = names.iter().map(|name| vault_file::temp_of(candidate, name)).fold(TempOf::No, |best, next| match (best, next) {
+            (TempOf::Yes, _) | (_, TempOf::Yes) => TempOf::Yes,
+            (TempOf::Ambiguous, _) | (_, TempOf::Ambiguous) => TempOf::Ambiguous,
+            _ => TempOf::No,
+        });
+        let found = if legacy { TempOf::Yes } else { found };
+        if found == TempOf::No || vault_file::is_live_temp(std::ffi::OsStr::new(candidate)) {
             continue;
         }
-        match fs::remove_file(entry.path()) {
+        let file = folder.join(candidate);
+        // A cut name: another file whose name starts with the same 40 characters (not this vault, its backup, its
+        // mark or a temp file) may be the target it was written for.
+        if found == TempOf::Ambiguous
+            && let Some(target) = names.iter().find(|name| vault_file::temp_of(candidate, name) == TempOf::Ambiguous)
+        {
+            let stem = vault_file::temp_stem(target);
+            let is_temp = |name: &str| name.starts_with('.') && name.ends_with(".tmp");
+            if let Some(other) = listed.iter().find(|name| name.starts_with(&stem) && !ours.contains(name) && !is_temp(name)) {
+                problems.push(format!(
+                    "the left-over temporary file '{}' may be of '{other}' (both names start with the same 40 characters), so it was left: if it is not that file's, delete it",
+                    file.display()
+                ));
+                continue;
+            }
+        }
+        match fs::remove_file(&file) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => problems.push(format!("the left-over temporary file '{}' could not be deleted: {error}", entry.path().display())),
+            Err(error) => problems.push(format!("the left-over temporary file '{}' could not be deleted: {error}", file.display())),
         }
     }
     problems
