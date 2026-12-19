@@ -25,10 +25,13 @@
 //! 4. the vault is read back and compared: failing or different, the vault is not known to be good, so the
 //!    old-password `.bak` (the only file known to be good) and the mark stay ([`RekeyCleanup::Unverified`]);
 //! 5. the `.bak` is replaced by the new vault (atomic write), or deleted when it cannot be;
-//! 6. temp files that earlier writes of the vault or of its `.bak` left behind when their process died
-//!    (`.<name>.<pid>-<n>.tmp`, exactly, from another process than this one) are deleted: they may hold the
-//!    vault under the old password. Another process still writing one would be a second copy of the app saving
-//!    the same vault with the old key at that very moment; its save then fails, which is what it should do;
+//! 6. temp files that earlier writes of the vault or of its `.bak` left behind are deleted: they may hold the
+//!    vault under the old password. The names are matched exactly: `.<name>.<pid>-<n>.tmp` for the vault and
+//!    its `.bak`, and `<vault>.tmp`, which versions up to 0.17.0 wrote the vault through. Only the temp files a
+//!    write of this process holds right now are skipped (`vault_file::is_live_temp`), whatever the pid in the
+//!    name: a dead process's pid can come back, and a temp file whose removal failed is dead too. Another
+//!    process still writing one would be a second copy of the app saving the same vault with the old key at
+//!    that very moment; its save then fails, which is what it should do;
 //! 7. the mark is removed, once 5 and 6 left nothing behind.
 //!
 //! Not handled: a `.bak` that is a symbolic or hard link. The rename replaces the name in this folder, not the
@@ -266,8 +269,8 @@ fn remove_orphan_temps(path: &Path) -> Vec<String> {
         Ok(entries) => entries,
         Err(error) => return vec![format!("cannot list '{}' for left-over temporary files: {error}", folder.display())],
     };
-    let mine = std::process::id();
     let mut problems = Vec::new();
+
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
@@ -277,7 +280,9 @@ fn remove_orphan_temps(path: &Path) -> Vec<String> {
             }
         };
         let candidate = entry.file_name().to_string_lossy().to_string();
-        let orphan = names.iter().any(|name| vault_file::temp_writer(&candidate, name).is_some_and(|writer| writer != mine));
+        // Up to 0.17.0 the vault was written through `<vault>.tmp` (and its `.bak` copied with no temp file).
+        let legacy = names.first().is_some_and(|vault| candidate.strip_suffix(".tmp") == Some(vault.as_str()));
+        let orphan = (legacy || names.iter().any(|name| vault_file::is_temp_of(&candidate, name))) && !vault_file::is_live_temp(&entry.file_name());
         if !orphan {
             continue;
         }
@@ -546,27 +551,29 @@ mod tests {
         assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
     }
 
-    /// Temp files a dead process left from writes of the vault or of its `.bak` may hold the old password: the
-    /// change deletes them. Those of this process, and names that only look alike, stay.
+    /// Temp files a dead write left beside the vault may hold the old password: the change deletes them, in
+    /// today's format (`.<name>.<pid>-<n>.tmp`, of the vault or of its `.bak`, from any process, this one's pid
+    /// included: a dead process's pid can come back) and in the one up to 0.17.0 (`<vault>.tmp`). A temp file a
+    /// write of this process still holds, and names that only look alike, stay.
     #[test]
     fn a_password_change_deletes_the_temp_files_dead_writes_left() {
         let (scratch, path, current) = old_vault("rekey-temps");
         let other = std::process::id().wrapping_add(1);
         let mine = std::process::id();
-        let left = [format!(".v.tkeys.{other}-3.tmp"), format!(".v.tkeys.bak.{other}-0.tmp")];
-        let kept =
-            [format!(".v.tkeys.{mine}-9.tmp"), format!(".v.tkeys.{other}-3.tmp.keep"), format!(".w.tkeys.{other}-1.tmp"), "v.tkeys.tmp".into()];
+        let left =
+            [format!(".v.tkeys.{other}-3.tmp"), format!(".v.tkeys.bak.{other}-0.tmp"), format!(".v.tkeys.{mine}-999999.tmp"), "v.tkeys.tmp".into()];
+        let kept = [format!(".v.tkeys.{other}-3.tmp.keep"), format!(".w.tkeys.{other}-1.tmp"), "v.tkeys.bak.tmp".into(), "w.tkeys.tmp".into()];
         for name in left.iter().chain(&kept) {
             fs::write(scratch.0.join(name), sealed("old")).expect("seed temp");
         }
+        let live = vault_file::testing::live_temp(&path);
         let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
         assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
         let mut expected: Vec<String> = kept.to_vec();
-        expected.extend(["v.tkeys".to_string(), "v.tkeys.bak".to_string()]);
+        expected.extend(["v.tkeys".to_string(), "v.tkeys.bak".to_string(), live.name()]);
         expected.sort();
-        assert_eq!(scratch.entries(), expected);
+        assert_eq!(scratch.entries(), expected, "the live temp file stays");
     }
-
     /// A left-over temp file that cannot be deleted (a folder with that name stands in for it) keeps the mark
     /// and is reported, so the window warns and the next unlock tries again.
     #[test]
@@ -584,14 +591,14 @@ mod tests {
     /// The temp name pattern is matched exactly, with the 40-character stem of long names.
     #[test]
     fn only_exact_temp_names_are_taken_for_a_write_of_the_vault() {
-        assert_eq!(vault_file::temp_writer(".v.tkeys.12-3.tmp", "v.tkeys"), Some(12));
-        assert_eq!(vault_file::temp_writer(".v.tkeys.bak.12-3.tmp", "v.tkeys"), None);
-        assert_eq!(vault_file::temp_writer(".v.tkeys.12-.tmp", "v.tkeys"), None);
-        assert_eq!(vault_file::temp_writer(".v.tkeys.a2-3.tmp", "v.tkeys"), None);
-        assert_eq!(vault_file::temp_writer("v.tkeys.12-3.tmp", "v.tkeys"), None);
+        assert!(vault_file::is_temp_of(".v.tkeys.12-3.tmp", "v.tkeys"));
+        assert!(!vault_file::is_temp_of(".v.tkeys.bak.12-3.tmp", "v.tkeys"));
+        assert!(!vault_file::is_temp_of(".v.tkeys.12-.tmp", "v.tkeys"));
+        assert!(!vault_file::is_temp_of(".v.tkeys.a2-3.tmp", "v.tkeys"));
+        assert!(!vault_file::is_temp_of("v.tkeys.12-3.tmp", "v.tkeys"));
         let long = "a-vault-with-a-name-longer-than-forty-characters.tkeys";
         let stem: String = long.chars().take(40).collect();
-        assert_eq!(vault_file::temp_writer(&format!(".{stem}.7-1.tmp"), long), Some(7));
+        assert!(vault_file::is_temp_of(&format!(".{stem}.7-1.tmp"), long));
     }
 
     /// No mark: an unlock does nothing (the `.bak` of a vault replaced from the create dialog is kept).

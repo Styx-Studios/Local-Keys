@@ -135,17 +135,31 @@ fn temp_stem(name: &str) -> String {
     name.chars().take(40).collect()
 }
 
-/// The process that wrote `candidate` when it is, exactly, the name of a temp file of a write to `target_name`
-/// (`.<stem>.<pid>-<n>.tmp`).
-pub(crate) fn temp_writer(candidate: &str, target_name: &str) -> Option<u32> {
+/// Whether `candidate` is, exactly, the name of a temp file of a write to `target_name`: `.<stem>.<pid>-<n>.tmp`.
+pub(crate) fn is_temp_of(candidate: &str, target_name: &str) -> bool {
     let stem = temp_stem(target_name);
-    let rest = candidate.strip_prefix('.')?.strip_prefix(stem.as_str())?.strip_prefix('.')?.strip_suffix(".tmp")?;
-    let (pid, id) = rest.split_once('-')?;
+    let Some(rest) = candidate.strip_prefix('.').and_then(|rest| rest.strip_prefix(stem.as_str())).and_then(|rest| rest.strip_prefix('.')) else {
+        return false;
+    };
+    let Some((pid, id)) = rest.strip_suffix(".tmp").and_then(|rest| rest.split_once('-')) else {
+        return false;
+    };
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    if !digits(pid) || !digits(id) {
-        return None;
-    }
-    pid.parse().ok()
+    digits(pid) && digits(id)
+}
+
+/// The temp files writes of this process hold right now, by file name. A name is unique within the process
+/// (the counter in [`Staged::create`] is shared by every thread), so the name alone tells a live temp file from
+/// a dead one, wherever the folder is and however its path is spelled.
+static LIVE_TEMPS: std::sync::Mutex<std::collections::BTreeSet<std::ffi::OsString>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn live_temps() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<std::ffi::OsString>> {
+    LIVE_TEMPS.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Whether a write of this process is still using the temp file called `name`.
+pub(crate) fn is_live_temp(name: &std::ffi::OsStr) -> bool {
+    live_temps().contains(name)
 }
 
 /// A temp file this write owns. Dropped before the rename succeeded, it is removed.
@@ -164,7 +178,12 @@ impl Staged {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = target.with_file_name(format!(".{stem}.{}-{id}.tmp", std::process::id()));
             match (steps.create)(&path) {
-                Ok(file) => return Ok(Self { path, file: Some(file), committed: false }),
+                Ok(file) => {
+                    if let Some(name) = path.file_name() {
+                        live_temps().insert(name.to_os_string());
+                    }
+                    return Ok(Self { path, file: Some(file), committed: false });
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = error,
                 Err(error) => return Err(error),
             }
@@ -200,6 +219,11 @@ impl Drop for Staged {
             // the error that matters. Only our own temp file is ever removed, never the target.
             let _ = fs::remove_file(&self.path);
         }
+        // Done with: a temp file still there (the removal above failed) is an orphan now, for the clean-up of a
+        // password change to take.
+        if let Some(name) = self.path.file_name() {
+            live_temps().remove(name);
+        }
     }
 }
 
@@ -232,6 +256,20 @@ fn sync_parent(path: &Path) {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
+
+    /// A temp file of a write to the target that is still going on (it goes when this drops).
+    pub(crate) struct LiveTemp(Staged);
+
+    impl LiveTemp {
+        pub(crate) fn name(&self) -> String {
+            self.0.path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default()
+        }
+    }
+
+    pub(crate) fn live_temp(target: &Path) -> LiveTemp {
+        let name = target.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        LiveTemp(Staged::create(target, &name, &SYSTEM).expect("a temp file of a write in progress"))
+    }
 
     /// A scratch directory of this test, removed when the guard drops.
     pub(crate) struct Scratch(pub(crate) PathBuf);
