@@ -5671,7 +5671,9 @@ fn locking_drops_the_queued_special_writes() {
     harness.state_mut().toggle_favorite(&a);
     run_until_held(&mut harness);
     let copia = dir.join("copia.tkeys");
-    let write = crate::save::Write { body: crate::save::Body::Rekeyed(b"x".to_vec()), targets: vec![copia.clone()], verify: false, guard: None };
+    let raw: serde_json::Value = serde_json::from_str(crate::vault::EMPTY_VAULT).expect("cofre vazio");
+    let body = crate::save::Body::Vault { raw, key: crate::crypto::test_session().save_key() };
+    let write = crate::save::Write { body, targets: vec![copia.clone()], verify: false, guard: None };
     harness.state_mut().enqueue_special(write, crate::WriteWait::Carry { destino: copia.clone(), version: 1 });
     harness.state_mut().lock();
     assert!(harness.state().write_queue.is_empty(), "nenhuma ordem especial sobra na fila");

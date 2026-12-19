@@ -152,6 +152,12 @@ impl Writer {
 
     /// Um pedido por vez: o chamador garante que [`Self::poll`] já devolveu o anterior.
     pub fn start(&mut self, write: Write, tag: Tag, ctx: egui::Context) -> Result<(), String> {
+        // A vault under a new key is the password change's alone: its result handling (quick-unlock key, the
+        // clean-up warning) lives under `Tag::Rekey`.
+        debug_assert!(
+            !matches!(write.body, Body::Rekeyed(_)) || matches!(tag, Tag::Rekey { .. }),
+            "a re-encrypted vault must be written as a password change"
+        );
         let (tx, rx) = std::sync::mpsc::channel();
         let gate = self.gate.clone();
         let spawned = std::thread::Builder::new().name("keys-save".into()).spawn(move || {
@@ -444,6 +450,15 @@ mod tests {
         assert!(writer.wait().is_some_and(|done| done.result.is_ok()));
         assert!(path.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A vault under a new key sent as anything but a password change is a bug caught in debug builds.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a re-encrypted vault must be written as a password change")]
+    fn a_rekeyed_body_outside_a_password_change_is_refused() {
+        let write = Write { body: Body::Rekeyed(Vec::new()), targets: Vec::new(), verify: false, guard: None };
+        let _ = Writer::new().start(write, Tag::Special { epoch: 0 }, egui::Context::default());
     }
 
     /// A conferência de cópia compara o arquivo lido de volta com o que foi gravado.
