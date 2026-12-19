@@ -5719,8 +5719,9 @@ fn a_late_rekey_result_still_invalidates_the_quick_unlock_key() {
     let mut harness = harness(app);
     harness.run_steps(2);
     let hold = harness.state().writer.hold_next(1);
-    let write =
-        crate::save::Write { body: crate::save::Body::Rekeyed(b"x".to_vec()), targets: vec![PathBuf::from(&path)], verify: false, guard: None };
+    // A real re-encrypted vault: the change's save reads the new salt from its header.
+    let body = crate::save::Body::Rekeyed(rekeyed_vault(Path::new(&path)));
+    let write = crate::save::Write { body, targets: vec![PathBuf::from(&path)], verify: false, guard: None };
     harness.state_mut().enqueue_special(write, crate::WriteWait::Rekey);
     run_until_held(&mut harness);
     harness.state_mut().lock();

@@ -36,8 +36,8 @@ mod winctl;
 mod ui_tests;
 
 use localkeys_core::{
-    bwdecrypt, card, change_kind, cpf, crypto, disk_merge, export, filters, generation, generator, import, kdbx, merge, merge_other, otpauth, totp,
-    vault, vault_export, vault_file,
+    bwdecrypt, card, change_kind, cpf, crypto, disk_merge, export, filters, generation, generator, import, kdbx, merge, merge_other, otpauth, rekey,
+    totp, vault, vault_export, vault_file,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1404,6 +1404,10 @@ struct KeysApp {
     write_started: Option<std::time::Instant>,
     /// O arquivo da troca de senha em gravação (para invalidar a chave do desbloqueio rápido no resultado).
     rekey_path: Option<String>,
+    /// The vault file whose master-password change left its clean-up unfinished, and what the window says about it.
+    /// Kept apart from `err`: neither another error nor locking nor unlocking clears it, only a clean-up that finished
+    /// (at the change, or at a later unlock of that vault).
+    rekey_warning: Option<(String, String)>,
     /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
     app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
@@ -1573,6 +1577,7 @@ impl KeysApp {
             force_quit: false,
             write_started: None,
             rekey_path: None,
+            rekey_warning: None,
             app_ctx: egui::Context::default(),
             #[cfg(windows)]
             _tray: None,
@@ -1910,6 +1915,11 @@ impl KeysApp {
         match crypto::open_with_key(&key, &file) {
             Ok((plaintext, session)) => match serde_json::from_slice::<serde_json::Value>(&plaintext) {
                 Ok(raw) => {
+                    // Only when a password change left its clean-up unfinished (rare): then the backup is rewritten
+                    // here, on this thread, as the job's unlock does on its own.
+                    if let Some(cleanup) = rekey::resolve_pending(std::path::Path::new(&path), &file) {
+                        self.note_rekey_cleanup(&path, &cleanup);
+                    }
                     self.path = path.clone();
                     let base = disk_merge::Base::of(&raw);
                     self.adopt(session, raw);
@@ -2134,7 +2144,7 @@ impl KeysApp {
                 Ok(()) => self.inflight_write = Some(tag),
                 Err(error) => {
                     // Sem thread não há gravação: o erro vai para a tela como uma falha do save.
-                    self.on_write_done(save::Done { tag, result: Err(save::WriteError::Failed(error)), known: None, base: None, stale_backup: None });
+                    self.on_write_done(save::Done { tag, result: Err(save::WriteError::Failed(error)), known: None, base: None, rekey: None });
                     return;
                 }
             }
@@ -2215,8 +2225,14 @@ impl KeysApp {
                 match done.result {
                     Ok(size) => {
                         // A chave do keyring foi derivada do salt antigo: invalida mesmo se o cofre já foi trancado.
-                        if let Some(path) = self.rekey_path.take() {
-                            self.invalidate_quick(&path);
+                        let rekeyed = self.rekey_path.take();
+                        if let Some(path) = &rekeyed {
+                            self.invalidate_quick(path);
+                            // What is left beside the vault under the old password is said whichever session is
+                            // open now, and stays said until a clean-up finishes.
+                            if let Some(cleanup) = &done.rekey {
+                                self.note_rekey_cleanup(path, cleanup);
+                            }
                         }
                         if current {
                             self.write_wait = None;
@@ -2228,11 +2244,6 @@ impl KeysApp {
                             self.err = None;
                             let msg = tr("master password changed").to_string();
                             self.notice(msg);
-                        }
-                        // The old-password backup could be neither replaced nor deleted: the person must know,
-                        // whichever session is open now.
-                        if let Some(reason) = done.stale_backup {
-                            self.err = Some(format!("{}: {reason}", tr(save::STALE_BACKUP)));
                         }
                     }
                     Err(error) => {
@@ -2296,6 +2307,38 @@ impl KeysApp {
                 }
             }
         }
+    }
+
+    /// Records how far the clean-up after a master-password change of the vault at `path` got: finished, the
+    /// warning about that vault goes; unfinished, the warning says what is left (it survives errors, locking and
+    /// unlocking, see `rekey_warning`).
+    fn note_rekey_cleanup(&mut self, path: &str, cleanup: &rekey::RekeyCleanup) {
+        match cleanup {
+            rekey::RekeyCleanup::Done => {
+                if self.rekey_warning.as_ref().is_some_and(|(warned, _)| warned == path) {
+                    self.rekey_warning = None;
+                }
+            }
+            rekey::RekeyCleanup::Pending(reasons) => {
+                let message = format!("{}: {}", tr(save::REKEY_PENDING), reasons.join("; "));
+                self.rekey_warning = Some((path.to_string(), message));
+            }
+        }
+    }
+
+    /// The warning about an unfinished clean-up after a master-password change, when it is about the vault on
+    /// screen (the lock screen's path, or the open vault's).
+    fn rekey_warning_ui(&self, ui: &mut egui::Ui) {
+        let Some((path, message)) = &self.rekey_warning else {
+            return;
+        };
+        if path != self.path.trim() {
+            return;
+        }
+        let warn = Skin::of(ui).warn;
+        ui.label(egui::RichText::new(tr("Warning")).strong().color(warn));
+        ui.label(egui::RichText::new(message).small().color(warn));
+        ui.add_space(6.0);
     }
 
     /// Invalida a chave do desbloqueio rápido do cofre (nos testes só registra: o keyring real não é tocado).
@@ -3525,7 +3568,10 @@ impl KeysApp {
         self.job_label = None;
         match result {
             JobResult::Unlocked(Ok(unlocked)) => {
-                let Unlocked { path, raw, session, quick, file_bytes, known, base } = unlocked;
+                let Unlocked { path, raw, session, quick, file_bytes, known, base, rekey } = unlocked;
+                if let Some(cleanup) = &rekey {
+                    self.note_rekey_cleanup(&path, cleanup);
+                }
                 self.vault_bytes = file_bytes;
                 if quick {
                     self.store_quick_key(&session);
@@ -5769,6 +5815,10 @@ impl KeysApp {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(format!("{}: {e}", tr("Error"))).color(Skin::of(ui).danger));
         }
+        if self.rekey_warning.is_some() {
+            ui.add_space(4.0);
+            self.rekey_warning_ui(ui);
+        }
 
         ui.add_space(18.0);
         ui.separator();
@@ -6018,6 +6068,7 @@ impl KeysApp {
         }
         ui.add_space(6.0);
 
+        self.rekey_warning_ui(ui);
         // A gravação do cofre falhou e a mudança continua só na memória: o aviso fica enquanto o cofre estiver
         // sujo (independe do `err`, que outras ações limpam) e a pessoa tenta de novo daqui.
         if let Some(save_error) = self.save_err.clone().filter(|_| self.is_dirty()) {

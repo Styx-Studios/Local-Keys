@@ -100,6 +100,9 @@ pub struct Unlocked {
     pub known: localkeys_core::vault_file::Known,
     /// The base of the three-way join with a version changed on disk (computed here, off the interface thread).
     pub base: Box<localkeys_core::disk_merge::Base>,
+    /// The clean-up a master-password change of this vault left unfinished, done now that the vault opened
+    /// (`None`: nothing was pending).
+    pub rekey: Option<localkeys_core::rekey::RekeyCleanup>,
 }
 
 /// Cofre novo: o `.tkeys` já cifrado (a gravação fica na UI).
@@ -258,7 +261,10 @@ fn unlock(path: &str, password: &str, quick: bool) -> Result<Unlocked, JobError>
     let (plaintext, session) = crypto::open_vault(password, &file).map_err(crypto_err)?;
     let raw = serde_json::from_slice::<serde_json::Value>(&plaintext).map_err(|_| JobError::Msg("vault não é JSON válido".into()))?;
     let base = Box::new(localkeys_core::disk_merge::Base::of(&raw));
+    // The file just decrypted, so it is a good vault: an unfinished clean-up of a password change uses it.
+    let rekey = localkeys_core::rekey::resolve_pending(std::path::Path::new(path), &file);
     Ok(Unlocked {
+        rekey,
         path: path.to_string(),
         raw,
         session,

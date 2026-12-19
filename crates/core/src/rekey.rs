@@ -1,0 +1,355 @@
+//! The save of a master-password change, and the clean-up that keeps no file beside the vault opening with
+//! the old password.
+//!
+//! A password change alters the key, not the content: the "previous good state" is the same vault, so the
+//! `.bak` becomes a copy of the re-encrypted file instead of the old-password file
+//! [`crate::vault_file::save_vault`] would keep.
+//!
+//! The change is recorded in a mark beside the vault, `<file>.rekey`, before the vault is rewritten, and the
+//! mark is removed only once the clean-up is done. The mark lists the salts of the vaults written by changes
+//! whose clean-up is not finished (every change draws a new salt; a salt is not secret, it is in every
+//! header). A crash, or a backup that cannot be replaced or deleted, leaves the mark; every unlock that opens
+//! a vault whose salt is listed finishes the clean-up ([`resolve_pending`]). A vault whose salt is not listed
+//! is still under a password from before the change (the change never reached the vault, or another copy
+//! synced the mark before the vault): nothing is done and the mark stays for the copy that has the new vault.
+//!
+//! Order of [`save_rekeyed`], and what is on disk if it stops at each point:
+//!
+//! 1. the vault on disk is checked against what this session knows (as in `save_vault`): changed, nothing is
+//!    written;
+//! 2. the salt of the new vault is added to the mark (atomic write): failing, nothing is written; stopped
+//!    after it, the mark names a salt no vault has yet, and nothing else changed;
+//! 3. the new vault replaces the old one (atomic write): failing, the vault and `.bak` are as they were and the
+//!    mark is put back as it was; stopped after it, the vault opens with the new password, the `.bak` with the
+//!    old one, and the mark makes the next unlock finish the job;
+//! 4. the vault is read back and compared;
+//! 5. the `.bak` is replaced by the new vault (atomic write), or deleted when it cannot be;
+//! 6. the mark is removed.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::crypto;
+use crate::vault_file::{self, Known, SYSTEM, SaveError, Steps};
+
+/// Where the mark of an unfinished master-password change lives: `<file>.rekey` beside the vault.
+pub fn marker_path(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.rekey", path.display()))
+}
+
+/// How far the clean-up after a master-password change got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RekeyCleanup {
+    /// The `.bak` holds the new vault (or is gone) and the mark is removed.
+    Done,
+    /// Something beside the vault may still open with the old password; the mark stays and the next unlock
+    /// tries again. The reasons are for the window.
+    Pending(Vec<String>),
+}
+
+/// The result of [`save_rekeyed`]: the fingerprint of the vault now on disk and how far the clean-up got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rekeyed {
+    pub known: Known,
+    pub cleanup: RekeyCleanup,
+}
+
+/// The filesystem steps of the mark, of the vault and of its backup (a test makes one of them fail).
+struct RekeySteps<'a> {
+    mark: &'a Steps,
+    vault: &'a Steps,
+    backup: &'a Steps,
+}
+
+const REAL: RekeySteps<'static> = RekeySteps { mark: &SYSTEM, vault: &SYSTEM, backup: &SYSTEM };
+
+/// Saves the vault re-encrypted under a NEW master password (`bytes`, a whole `.tkeys` file) and cleans up
+/// what beside it opens with the old one (the order is in the module's notes). `expect` is what this session
+/// knows the file holds (`None`: nothing, no check). Err: nothing changed on disk.
+pub fn save_rekeyed(path: &Path, bytes: &[u8], expect: Option<&Known>) -> Result<Rekeyed, SaveError> {
+    rekey_with(path, bytes, expect, &REAL)
+}
+
+/// After an unlock: `opened` are the bytes of the vault at `path` that just decrypted. When a change of the
+/// master password that wrote this vault left its clean-up unfinished (its mark lists this vault's salt), the
+/// clean-up is done now, with `opened` as the backup. `None`: nothing pending for this vault.
+pub fn resolve_pending(path: &Path, opened: &[u8]) -> Option<RekeyCleanup> {
+    resolve_with(path, opened, &REAL)
+}
+
+fn rekey_with(path: &Path, bytes: &[u8], expect: Option<&Known>, steps: &RekeySteps<'_>) -> Result<Rekeyed, SaveError> {
+    let salt = crypto::read_salt(bytes).map_err(|error| SaveError::Io(format!("the re-encrypted vault is not a vault file: {error}")))?;
+    if let Some(expect) = expect {
+        match fs::read(path) {
+            Ok(current) if Known::of(&current) != *expect => return Err(SaveError::ChangedOnDisk),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(SaveError::Io(format!("cannot read '{}' before saving: {error}", path.display()))),
+        }
+    }
+    let marker = marker_path(path);
+    let before = match fs::read(&marker) {
+        Ok(listed) => Some(listed),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(SaveError::Io(format!("cannot read '{}': {error}; nothing was written", marker.display()))),
+    };
+    vault_file::write_with(&marker, &with_salt(before.as_deref(), &salt), steps.mark)
+        .map_err(|error| SaveError::Io(format!("cannot write '{}': {error}; nothing was written", marker.display())))?;
+    if let Err(error) = vault_file::write_with(path, bytes, steps.vault) {
+        let mut message = format!("cannot save '{}': {error}; the file on disk was left unchanged", path.display());
+        if let Err(undo) = put_back(&marker, before.as_deref()) {
+            message.push_str(&format!("; {undo}"));
+        }
+        return Err(SaveError::Io(message));
+    }
+    let known = Known::of(bytes);
+    let checked = match fs::read(path) {
+        Ok(written) if written == bytes => Ok(()),
+        Ok(_) => Err(format!("'{}' changed right after it was written", path.display())),
+        Err(error) => Err(format!("cannot read '{}' back: {error}", path.display())),
+    };
+    if let Err(reason) = checked {
+        let backup = vault_file::backup_path(path);
+        return Ok(Rekeyed {
+            known,
+            cleanup: RekeyCleanup::Pending(vec![format!("{reason}; the backup '{}' was left as it was", backup.display())]),
+        });
+    }
+    Ok(Rekeyed { known, cleanup: clean_up(path, bytes, steps) })
+}
+
+fn resolve_with(path: &Path, opened: &[u8], steps: &RekeySteps<'_>) -> Option<RekeyCleanup> {
+    let marker = marker_path(path);
+    let listed = match fs::read(&marker) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => return Some(RekeyCleanup::Pending(vec![format!("cannot read '{}': {error}", marker.display())])),
+    };
+    // A mark that is not a list of salts is damaged: the clean-up is done rather than skipped.
+    let applies = match crypto::read_salt(opened) {
+        Ok(salt) => listed.len() % crypto::SALT_BYTES != 0 || listed.chunks_exact(crypto::SALT_BYTES).any(|listed| listed == salt),
+        Err(_) => true,
+    };
+    applies.then(|| clean_up(path, opened, steps))
+}
+
+/// The mark's list with `salt` in it (once). A damaged list is replaced.
+fn with_salt(before: Option<&[u8]>, salt: &[u8]) -> Vec<u8> {
+    let mut listed = before.filter(|listed| listed.len() % crypto::SALT_BYTES == 0).map(<[u8]>::to_vec).unwrap_or_default();
+    if !listed.chunks_exact(crypto::SALT_BYTES).any(|listed| listed == salt) {
+        listed.extend_from_slice(salt);
+    }
+    listed
+}
+
+/// The vault write failed: the mark goes back to what it was (or away). Err: what could not be undone.
+fn put_back(marker: &Path, before: Option<&[u8]>) -> Result<(), String> {
+    let undone = match before {
+        Some(listed) => vault_file::write_with(marker, listed, &SYSTEM),
+        None => fs::remove_file(marker).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }),
+    };
+    undone.map_err(|error| format!("the mark '{}' could not be put back: {error}", marker.display()))
+}
+
+/// The vault at `path` holds `good` (checked): the `.bak` becomes a copy of it, or is deleted, and then the mark
+/// goes.
+fn clean_up(path: &Path, good: &[u8], steps: &RekeySteps<'_>) -> RekeyCleanup {
+    let mut problems = Vec::new();
+    let backup = vault_file::backup_path(path);
+    if let Err(write_error) = vault_file::write_with(&backup, good, steps.backup) {
+        match fs::remove_file(&backup) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(remove_error) => {
+                problems.push(format!("the backup '{}' could not be replaced ({write_error}) nor deleted ({remove_error})", backup.display()));
+            }
+        }
+    }
+    if problems.is_empty() {
+        let marker = marker_path(path);
+        match fs::remove_file(&marker) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => problems.push(format!("the mark '{}' could not be removed: {error}", marker.display())),
+        }
+    }
+    if problems.is_empty() { RekeyCleanup::Done } else { RekeyCleanup::Pending(problems) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault_file::testing::{Scratch, disk_full, held, refused};
+
+    const CHEAP: crypto::KdfParams = crypto::KdfParams { m_cost: 8, t_cost: 1, p_cost: 1 };
+
+    fn sealed(password: &str) -> Vec<u8> {
+        crypto::create_vault_with(password, b"{}", CHEAP).expect("test vault").0
+    }
+
+    fn opens(path: &Path, password: &str) -> bool {
+        fs::read(path).is_ok_and(|bytes| crypto::decrypt_vault(password, &bytes).is_ok())
+    }
+
+    /// A vault under "old" with an older state, also under "old", in `.bak`.
+    fn old_vault(tag: &str) -> (Scratch, PathBuf, Vec<u8>) {
+        let scratch = Scratch::new(tag);
+        let current = sealed("old");
+        let path = scratch.vault(&current);
+        fs::write(vault_file::backup_path(&path), sealed("old")).expect("seed bak");
+        (scratch, path, current)
+    }
+
+    #[test]
+    fn a_password_change_makes_the_backup_a_copy_of_the_new_vault() {
+        let (scratch, path, current) = old_vault("rekey");
+        let new = sealed("new");
+        let rekeyed = save_rekeyed(&path, &new, Some(&Known::of(&current))).expect("rekey");
+        assert_eq!(rekeyed, Rekeyed { known: Known::of(&new), cleanup: RekeyCleanup::Done });
+        assert_eq!(fs::read(&path).expect("read"), new);
+        assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), new);
+        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"], "the mark is gone");
+    }
+
+    /// Nothing known about the file (a change finishing after the vault was locked): the old `.bak` still goes.
+    #[test]
+    fn a_password_change_without_a_known_state_still_replaces_the_backup() {
+        let (_scratch, path, _) = old_vault("rekey-unknown");
+        let rekeyed = save_rekeyed(&path, &sealed("new"), None).expect("rekey");
+        assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
+        assert!(opens(&vault_file::backup_path(&path), "new"));
+    }
+
+    #[test]
+    fn a_password_change_over_an_outside_change_writes_nothing() {
+        let (scratch, path, current) = old_vault("rekey-outside");
+        fs::write(&path, b"written by another program").expect("outside write");
+        assert_eq!(save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))), Err(SaveError::ChangedOnDisk));
+        assert_eq!(fs::read(&path).expect("read"), b"written by another program");
+        assert!(opens(&vault_file::backup_path(&path), "old"));
+        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"], "no mark was made");
+    }
+
+    /// The mark cannot be written: the change does not start.
+    #[test]
+    fn a_mark_that_cannot_be_written_stops_the_change_before_anything_is_written() {
+        for mark in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: held, ..SYSTEM }] {
+            let (scratch, path, current) = old_vault("rekey-mark-fails");
+            let steps = RekeySteps { mark: &mark, ..REAL };
+            let result = rekey_with(&path, &sealed("new"), Some(&Known::of(&current)), &steps);
+            assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
+            assert_eq!(fs::read(&path).expect("read"), current);
+            assert!(opens(&vault_file::backup_path(&path), "old"));
+            assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+        }
+    }
+
+    /// The vault's own write fails at any step (read-only folder, disk full, rename refused): the vault and the
+    /// old `.bak` stay as they were, the mark is taken back and no temp file is left.
+    #[test]
+    fn a_password_change_whose_vault_write_fails_leaves_both_files_as_they_were() {
+        for vault in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: held, ..SYSTEM }] {
+            let (scratch, path, current) = old_vault("rekey-vault-fails");
+            let steps = RekeySteps { vault: &vault, ..REAL };
+            let result = rekey_with(&path, &sealed("new"), Some(&Known::of(&current)), &steps);
+            assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
+            assert_eq!(fs::read(&path).expect("read"), current);
+            assert!(opens(&vault_file::backup_path(&path), "old"));
+            assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"], "a temp file or the mark stayed behind");
+        }
+    }
+
+    /// The vault was written but its backup cannot be (any step): the old-password `.bak` is deleted.
+    #[test]
+    fn a_backup_that_cannot_be_rewritten_after_a_password_change_is_deleted() {
+        for backup in [Steps { create: refused, ..SYSTEM }, Steps { fill: disk_full, ..SYSTEM }, Steps { rename: held, ..SYSTEM }] {
+            let (scratch, path, current) = old_vault("rekey-bak-fails");
+            let steps = RekeySteps { backup: &backup, ..REAL };
+            let rekeyed = rekey_with(&path, &sealed("new"), Some(&Known::of(&current)), &steps).expect("rekey");
+            assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
+            assert!(opens(&path, "new"));
+            assert_eq!(scratch.entries(), ["v.tkeys"]);
+        }
+    }
+
+    /// Neither rewritten nor deleted: the vault is changed, the result says what is left and the mark stays.
+    #[test]
+    fn a_backup_that_can_be_neither_rewritten_nor_deleted_keeps_the_mark() {
+        let scratch = Scratch::new("rekey-bak-stuck");
+        let current = sealed("old");
+        let path = scratch.vault(&current);
+        // A folder holding a file where the `.bak` goes: on Windows the practical stand-in for a backup that can
+        // be neither rewritten (the rename onto a folder fails) nor deleted (`remove_file` refuses a folder).
+        fs::create_dir(vault_file::backup_path(&path)).expect("folder in the way");
+        fs::write(vault_file::backup_path(&path).join("inside"), b"keeps the folder from being removed").expect("fill folder");
+        let rekeyed = save_rekeyed(&path, &sealed("new"), Some(&Known::of(&current))).expect("rekey");
+        assert!(matches!(&rekeyed.cleanup, RekeyCleanup::Pending(reasons) if reasons.len() == 1), "{rekeyed:?}");
+        assert!(opens(&path, "new"));
+        assert!(marker_path(&path).exists(), "the mark stays for the next unlock");
+    }
+
+    /// Stopped after the mark, before the vault was rewritten: the vault is still under the old password, so an
+    /// unlock (with the old password) does nothing: the backup of the older state stays, and so does the mark.
+    #[test]
+    fn an_unlock_after_a_change_cut_before_the_vault_was_rewritten_changes_nothing() {
+        let (_scratch, path, current) = old_vault("rekey-cut-1");
+        let new = sealed("new");
+        fs::write(marker_path(&path), with_salt(None, &crypto::read_salt(&new).expect("salt"))).expect("mark");
+        let bak = fs::read(vault_file::backup_path(&path)).expect("bak");
+        assert_eq!(resolve_pending(&path, &current), None);
+        assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), bak);
+        assert!(marker_path(&path).exists());
+    }
+
+    /// Stopped after the vault was rewritten, before the backup: the unlock (with the new password) replaces the
+    /// old-password backup and removes the mark.
+    #[test]
+    fn an_unlock_after_a_change_cut_after_the_vault_was_rewritten_finishes_it() {
+        let (scratch, path, _) = old_vault("rekey-cut-2");
+        let new = sealed("new");
+        fs::write(&path, &new).expect("vault rewritten");
+        fs::write(marker_path(&path), with_salt(None, &crypto::read_salt(&new).expect("salt"))).expect("mark");
+        assert_eq!(resolve_pending(&path, &new), Some(RekeyCleanup::Done));
+        assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), new);
+        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    }
+
+    /// Stopped after the backup, before the mark went: the unlock only removes the mark.
+    #[test]
+    fn an_unlock_after_a_change_cut_before_the_mark_was_removed_removes_it() {
+        let scratch = Scratch::new("rekey-cut-3");
+        let new = sealed("new");
+        let path = scratch.vault(&new);
+        fs::write(vault_file::backup_path(&path), &new).expect("bak");
+        fs::write(marker_path(&path), with_salt(None, &crypto::read_salt(&new).expect("salt"))).expect("mark");
+        assert_eq!(resolve_pending(&path, &new), Some(RekeyCleanup::Done));
+        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    }
+
+    /// Two changes in a row, the first left pending: the second lists both salts and finishing it clears all.
+    #[test]
+    fn a_second_change_finishes_what_the_first_left() {
+        let (scratch, path, _) = old_vault("rekey-twice");
+        let first = sealed("first");
+        fs::write(&path, &first).expect("first change wrote the vault");
+        fs::write(marker_path(&path), with_salt(None, &crypto::read_salt(&first).expect("salt"))).expect("mark");
+        let listed = with_salt(Some(&fs::read(marker_path(&path)).expect("mark")), &[7; crypto::SALT_BYTES]);
+        assert_eq!(listed.len(), 2 * crypto::SALT_BYTES, "a second salt is added");
+        assert_eq!(with_salt(Some(&listed), &[7; crypto::SALT_BYTES]), listed, "a salt is listed once");
+        let second = sealed("second");
+        let rekeyed = save_rekeyed(&path, &second, Some(&Known::of(&first))).expect("second change");
+        assert_eq!(rekeyed.cleanup, RekeyCleanup::Done);
+        assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), second);
+        assert_eq!(scratch.entries(), ["v.tkeys", "v.tkeys.bak"]);
+    }
+
+    /// No mark: an unlock does nothing (the `.bak` of a vault replaced from the create dialog is kept).
+    #[test]
+    fn an_unlock_without_a_mark_leaves_the_backup_alone() {
+        let (_scratch, path, current) = old_vault("rekey-none");
+        fs::write(vault_file::backup_path(&path), sealed("another vault")).expect("bak of a replaced vault");
+        assert_eq!(resolve_pending(&path, &current), None);
+        assert!(opens(&vault_file::backup_path(&path), "another vault"));
+    }
+}

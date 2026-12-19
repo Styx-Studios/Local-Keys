@@ -330,6 +330,15 @@ pub fn read_kdf_params(file: &[u8]) -> Result<KdfParams, CryptoError> {
     Ok(KdfParams { m_cost: le_u32(file, 8)?, t_cost: le_u32(file, 12)?, p_cost: le_u32(file, 16)? })
 }
 
+/// The length of the salt in a `.tkeys` header.
+pub const SALT_BYTES: usize = SALT_LEN;
+
+/// Reads the salt of a vault without decrypting it. Every master-password change draws a new one, so it tells
+/// which change wrote a file (see `crate::rekey`).
+pub fn read_salt(file: &[u8]) -> Result<[u8; SALT_LEN], CryptoError> {
+    Ok(parse_header(file)?.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -18,6 +18,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
 
 use localkeys_core::disk_merge::Base;
+use localkeys_core::rekey::{self, RekeyCleanup};
 use localkeys_core::vault_file::{self, Known, SaveError};
 use localkeys_core::{crypto::SaveKey, vault};
 
@@ -46,7 +47,7 @@ pub enum Body {
     /// Retrato do cofre: serializa e sela na thread com a cópia da chave (que morre depois do selo).
     Vault { raw: serde_json::Value, key: SaveKey },
     /// The vault already sealed under a NEW master password (the change re-encrypts it in its job). Its file is
-    /// saved with [`vault_file::save_rekeyed`]: the `.bak` becomes a copy of it, never the old-password file.
+    /// saved with [`rekey::save_rekeyed`]: the `.bak` becomes a copy of it, never the old-password file.
     Rekeyed(Vec<u8>),
 }
 
@@ -109,9 +110,8 @@ pub const DISK_WAY_OUT: &str = "your changes are still here: use “Save a copy 
 /// sync the two.
 pub const DISK_WAY_OUT_BUSY: &str = "your changes are still here: wait for the other copy to finish writing and press Save again, or use “Save a copy to a synced folder…” and then “Sync with another copy…” with the file on disk";
 
-/// What the window says when a master-password change wrote the vault but the old `.bak` beside it could be
-/// neither replaced nor deleted (the reason follows).
-pub const STALE_BACKUP: &str = "the master password was changed, but the backup beside the vault still opens with the old password and could not be replaced or deleted; delete it yourself";
+/// What the window says while the clean-up after a master-password change is unfinished (the reasons follow).
+pub const REKEY_PENDING: &str = "the master password was changed, but files beside the vault may still open with the old password and could not be removed; Local Keys tries again each time this vault is unlocked, or you can delete them yourself";
 
 /// O resultado de uma gravação: o tamanho do arquivo (o último, quando a ordem grava mais de um).
 pub struct Done {
@@ -123,9 +123,9 @@ pub struct Done {
     /// The fingerprint of the vault written ([`Body::Vault`] only): the base of the next join with a version
     /// changed on disk.
     pub base: Option<Base>,
-    /// A master-password change ([`Body::Rekeyed`]) that wrote the vault but could neither replace nor delete
-    /// the old-password `.bak`: why. The window must say that file still opens with the old password.
-    pub stale_backup: Option<String>,
+    /// How far the clean-up of a master-password change ([`Body::Rekeyed`]) got: the window must say when a file
+    /// beside the vault may still open with the old password.
+    pub rekey: Option<RekeyCleanup>,
 }
 
 struct InFlight {
@@ -150,8 +150,8 @@ impl Writer {
         let gate = self.gate.clone();
         let spawned = std::thread::Builder::new().name("keys-save".into()).spawn(move || {
             let done = match run(write, &gate) {
-                Ok(ran) => Done { tag, result: Ok(ran.size), known: Some(ran.known), base: ran.base, stale_backup: ran.stale_backup },
-                Err(error) => Done { tag, result: Err(error), known: None, base: None, stale_backup: None },
+                Ok(ran) => Done { tag, result: Ok(ran.size), known: Some(ran.known), base: ran.base, rekey: ran.rekey },
+                Err(error) => Done { tag, result: Err(error), known: None, base: None, rekey: None },
             };
             let _ = tx.send(done);
             ctx.request_repaint();
@@ -175,11 +175,7 @@ impl Writer {
                 let tag = inflight.tag;
                 self.inflight = None;
                 Some(Done {
-                    tag,
-                    result: Err(WriteError::Failed("a gravação terminou sem resultado".into())),
-                    known: None,
-                    base: None,
-                    stale_backup: None,
+                    tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None, base: None, rekey: None
                 })
             }
         }
@@ -197,7 +193,7 @@ impl Writer {
                 result: Err(WriteError::Failed("a gravação terminou sem resultado".into())),
                 known: None,
                 base: None,
-                stale_backup: None,
+                rekey: None,
             }),
         }
     }
@@ -233,15 +229,15 @@ struct Ran {
     size: u64,
     known: Known,
     base: Option<Base>,
-    stale_backup: Option<String>,
+    rekey: Option<RekeyCleanup>,
 }
 
 fn run(write: Write, gate: &Gate) -> Result<Ran, WriteError> {
     let mut base = None;
-    let mut rekey = false;
+    let mut new_key = false;
     let sealed = match write.body {
         Body::Rekeyed(file) => {
-            rekey = true;
+            new_key = true;
             file
         }
         Body::Vault { mut raw, key } => {
@@ -257,18 +253,16 @@ fn run(write: Write, gate: &Gate) -> Result<Ran, WriteError> {
     };
     gate.checkpoint();
     let mut size = 0;
-    let mut stale_backup: Option<String> = None;
+    let mut cleanup: Option<RekeyCleanup> = None;
     for target in &write.targets {
         let guarded = write.guard.as_ref().filter(|guard| &guard.path == target);
         match guarded {
             // A new master password: no file under the old one may stay beside the vault, guarded or not.
-            _ if rekey => match vault_file::save_rekeyed(target, &sealed, guarded.and_then(|guard| guard.expect.as_ref())) {
+            _ if new_key => match rekey::save_rekeyed(target, &sealed, guarded.and_then(|guard| guard.expect.as_ref())) {
+                // A change has one target; an unfinished clean-up is never hidden behind a finished one.
                 Ok(rekeyed) => {
-                    if let vault_file::RekeyBackup::Stale(reason) = rekeyed.backup {
-                        stale_backup = Some(match stale_backup.take() {
-                            Some(earlier) => format!("{earlier}; {reason}"),
-                            None => reason,
-                        });
+                    if !matches!(cleanup, Some(RekeyCleanup::Pending(_))) {
+                        cleanup = Some(rekeyed.cleanup);
                     }
                 }
                 Err(SaveError::ChangedOnDisk) => return Err(WriteError::ChangedOnDisk),
@@ -289,7 +283,7 @@ fn run(write: Write, gate: &Gate) -> Result<Ran, WriteError> {
         }
         size = sealed.len() as u64;
     }
-    Ok(Ran { size, known: Known::of(&sealed), base, stale_backup })
+    Ok(Ran { size, known: Known::of(&sealed), base, rekey: cleanup })
 }
 
 /// O portão do teste (e um no-op em produção): a gravação para antes do `atomic_write` enquanto o teste
