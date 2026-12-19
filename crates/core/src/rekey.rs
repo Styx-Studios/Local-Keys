@@ -22,7 +22,8 @@
 //! 3. the new vault replaces the old one (atomic write): failing, the vault and `.bak` are as they were and the
 //!    mark is put back as it was; stopped after it, the vault opens with the new password, the `.bak` with the
 //!    old one, and the mark makes the next unlock finish the job;
-//! 4. the vault is read back and compared;
+//! 4. the vault is read back and compared: failing or different, the vault is not known to be good, so the
+//!    old-password `.bak` (the only file known to be good) and the mark stay ([`RekeyCleanup::Unverified`]);
 //! 5. the `.bak` is replaced by the new vault (atomic write), or deleted when it cannot be;
 //! 6. the mark is removed.
 
@@ -46,6 +47,11 @@ pub enum RekeyCleanup {
     /// Something beside the vault may still open with the old password; the mark stays and the next unlock
     /// tries again. The reasons are for the window.
     Pending(Vec<String>),
+    /// The new vault was written but reading it back failed or gave other bytes: it is not known to be good,
+    /// so the old-password backup, the only file known to be good, was kept, and so was the mark (the next
+    /// unlock with the new password, which proves the vault good, finishes the clean-up). The reason is for
+    /// the window.
+    Unverified(String),
 }
 
 /// The result of [`save_rekeyed`]: the fingerprint of the vault now on disk and how far the clean-up got.
@@ -104,17 +110,13 @@ fn rekey_with(path: &Path, bytes: &[u8], expect: Option<&Known>, steps: &RekeySt
         return Err(SaveError::Io(message));
     }
     let known = Known::of(bytes);
-    let checked = match fs::read(path) {
+    let checked = match (steps.vault.read)(path) {
         Ok(written) if written == bytes => Ok(()),
         Ok(_) => Err(format!("'{}' changed right after it was written", path.display())),
         Err(error) => Err(format!("cannot read '{}' back: {error}", path.display())),
     };
     if let Err(reason) = checked {
-        let backup = vault_file::backup_path(path);
-        return Ok(Rekeyed {
-            known,
-            cleanup: RekeyCleanup::Pending(vec![format!("{reason}; the backup '{}' was left as it was", backup.display())]),
-        });
+        return Ok(Rekeyed { known, cleanup: RekeyCleanup::Unverified(reason) });
     }
     Ok(Rekeyed { known, cleanup: clean_up(path, bytes, steps) })
 }
@@ -287,6 +289,32 @@ mod tests {
         assert!(matches!(&rekeyed.cleanup, RekeyCleanup::Pending(reasons) if reasons.len() == 1), "{rekeyed:?}");
         assert!(opens(&path, "new"));
         assert!(marker_path(&path).exists(), "the mark stays for the next unlock");
+    }
+
+    fn unreadable(_: &Path) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "held by another program"))
+    }
+
+    fn other_bytes(_: &Path) -> io::Result<Vec<u8>> {
+        Ok(b"written by another program right after".to_vec())
+    }
+
+    /// The vault was written but cannot be read back, or reads back other bytes: the result says so apart from a
+    /// stuck backup, and the old-password backup (the only file known to be good) and the mark are kept.
+    #[test]
+    fn a_vault_that_cannot_be_checked_after_a_password_change_keeps_the_backup_and_the_mark() {
+        for vault in [Steps { read: unreadable, ..SYSTEM }, Steps { read: other_bytes, ..SYSTEM }] {
+            let (_scratch, path, current) = old_vault("rekey-unverified");
+            let new = sealed("new");
+            let steps = RekeySteps { vault: &vault, ..REAL };
+            let rekeyed = rekey_with(&path, &new, Some(&Known::of(&current)), &steps).expect("the vault was written");
+            assert!(matches!(rekeyed.cleanup, RekeyCleanup::Unverified(_)), "{rekeyed:?}");
+            assert_eq!(fs::read(&path).expect("read"), new);
+            assert!(opens(&vault_file::backup_path(&path), "old"), "the backup known to be good is kept");
+            assert!(marker_path(&path).exists(), "the next unlock finishes the clean-up");
+            assert_eq!(resolve_pending(&path, &new), Some(RekeyCleanup::Done));
+            assert!(opens(&vault_file::backup_path(&path), "new"));
+        }
     }
 
     /// Stopped after the mark, before the vault was rewritten: the vault is still under the old password, so an

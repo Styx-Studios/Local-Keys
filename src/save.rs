@@ -113,6 +113,10 @@ pub const DISK_WAY_OUT_BUSY: &str = "your changes are still here: wait for the o
 /// What the window says while the clean-up after a master-password change is unfinished (the reasons follow).
 pub const REKEY_PENDING: &str = "the master password was changed, but files beside the vault may still open with the old password and could not be removed; Local Keys tries again each time this vault is unlocked, or you can delete them yourself";
 
+/// What the window says when a master-password change wrote the vault but could not read it back to check it
+/// (the reason follows): the old-password backup was kept on purpose, so it must not be deleted yet.
+pub const REKEY_UNVERIFIED: &str = "the vault was saved with the new master password but could not be checked; the backup with the old password was kept: open the vault with the new password before deleting it";
+
 /// O resultado de uma gravação: o tamanho do arquivo (o último, quando a ordem grava mais de um).
 pub struct Done {
     pub tag: Tag,
@@ -261,7 +265,7 @@ fn run(write: Write, gate: &Gate) -> Result<Ran, WriteError> {
             _ if new_key => match rekey::save_rekeyed(target, &sealed, guarded.and_then(|guard| guard.expect.as_ref())) {
                 // A change has one target; an unfinished clean-up is never hidden behind a finished one.
                 Ok(rekeyed) => {
-                    if !matches!(cleanup, Some(RekeyCleanup::Pending(_))) {
+                    if matches!(cleanup, None | Some(RekeyCleanup::Done)) {
                         cleanup = Some(rekeyed.cleanup);
                     }
                 }

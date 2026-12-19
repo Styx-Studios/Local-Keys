@@ -2323,6 +2323,10 @@ impl KeysApp {
                 let message = format!("{}: {}", tr(save::REKEY_PENDING), reasons.join("; "));
                 self.rekey_warning = Some((path.to_string(), message));
             }
+            rekey::RekeyCleanup::Unverified(reason) => {
+                let message = format!("{}: {reason}", tr(save::REKEY_UNVERIFIED));
+                self.rekey_warning = Some((path.to_string(), message));
+            }
         }
     }
 

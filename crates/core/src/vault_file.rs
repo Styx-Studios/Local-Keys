@@ -101,9 +101,12 @@ pub(crate) struct Steps {
     pub(crate) create: fn(&Path) -> io::Result<File>,
     pub(crate) fill: fn(&mut File, &[u8]) -> io::Result<()>,
     pub(crate) rename: fn(&Path, &Path) -> io::Result<()>,
+    /// Reading a file back (the check after a master-password change, crate::rekey).
+    pub(crate) read: fn(&Path) -> io::Result<Vec<u8>>,
 }
 
-pub(crate) const SYSTEM: Steps = Steps { create: create_new, fill: fill_and_sync, rename: |from, to| fs::rename(from, to) };
+pub(crate) const SYSTEM: Steps =
+    Steps { create: create_new, fill: fill_and_sync, rename: |from, to| fs::rename(from, to), read: |path| fs::read(path) };
 
 fn create_new(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)

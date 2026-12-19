@@ -316,6 +316,7 @@ filter	All	Todos
 	the master password was not changed: the vault could not be saved	a senha-mestra não foi trocada: não deu para salvar o cofre
 	the master password is being changed; try again in a moment	a senha-mestra está sendo trocada; tente de novo em um instante
 	Warning	Aviso
+	the vault was saved with the new master password but could not be checked; the backup with the old password was kept: open the vault with the new password before deleting it	o cofre foi gravado com a nova senha-mestra, mas não deu para conferi-lo; a cópia de segurança com a senha antiga foi mantida: abra o cofre com a senha nova antes de apagá-la
 	the master password was changed, but files beside the vault may still open with the old password and could not be removed; Local Keys tries again each time this vault is unlocked, or you can delete them yourself	a senha-mestra foi trocada, mas arquivos ao lado do cofre ainda podem abrir com a senha antiga e não puderam ser removidos; o Local Keys tenta de novo a cada desbloqueio deste cofre, ou você pode apagá-los
 	Unsaved changes	Alterações não salvas
 	Saving…	Salvando…
