@@ -1412,9 +1412,8 @@ struct KeysApp {
     rekey_pending: bool,
     /// The vault path the last check was about: a different one on screen triggers the next check.
     rekey_checked: Option<String>,
-    /// The vault the quick unlock opened, with its bytes, when a password change's clean-up waits for it: the job
-    /// starts at the next frame with no other job running.
-    quick_cleanup: Option<(String, Vec<u8>)>,
+    /// The vaults whose clean-up orders wait in the write queue, in their order (the result names no path).
+    cleanup_paths: std::collections::VecDeque<String>,
     /// The check of the disk for a pending clean-up still running: the path it is about and where the answer comes.
     rekey_check: Option<(String, std::sync::mpsc::Receiver<bool>)>,
     /// A vault path field had the keyboard focus in the last frame (the path is being typed: no check yet).
@@ -1591,7 +1590,7 @@ impl KeysApp {
             rekey_warning: None,
             rekey_pending: false,
             rekey_checked: None,
-            quick_cleanup: None,
+            cleanup_paths: std::collections::VecDeque::new(),
             rekey_check: None,
             path_editing: false,
             app_ctx: egui::Context::default(),
@@ -1932,10 +1931,10 @@ impl KeysApp {
         match crypto::open_with_key(&key, &file) {
             Ok((plaintext, session)) => match serde_json::from_slice::<serde_json::Value>(&plaintext) {
                 Ok(raw) => {
-                    // A clean-up a password change left unfinished runs as a job after the first frame (writing the
-                    // backup is no work for the thread that opens the window); reading the headers here is cheap.
-                    if rekey::cleanup_pending(std::path::Path::new(&path)) {
-                        self.quick_cleanup = Some((path.clone(), file.clone()));
+                    // A clean-up a password change left unfinished goes to the write thread (writing the backup is no
+                    // work for the thread that opens the window; this one just read the vault, the mark is beside it).
+                    if rekey::has_mark(std::path::Path::new(&path)) {
+                        self.queue_rekey_cleanup(path.clone(), file.clone());
                     }
                     self.path = path.clone();
                     let base = disk_merge::Base::of(&raw);
@@ -2134,6 +2133,16 @@ impl KeysApp {
         self.pump_writes();
     }
 
+    /// Queues the clean-up a master-password change of the vault at `path` left unfinished, with `opened`, the
+    /// bytes that just opened. It runs on the write thread, in turn with the saves and with the next password
+    /// change (which waits for the queue). Locking leaves it queued: it is about the disk, not the session. The
+    /// next frame starts it (this can be called before the window exists).
+    fn queue_rekey_cleanup(&mut self, path: String, opened: Vec<u8>) {
+        let write = save::Write { body: save::Body::CleanUp(opened), targets: vec![PathBuf::from(&path)], verify: false, guard: None };
+        self.write_queue.push_back((write, save::Tag::CleanUp));
+        self.cleanup_paths.push_back(path);
+    }
+
     /// Manda o próximo pedido para a thread (se não há nenhum em andamento).
     fn pump_writes(&mut self) {
         // `inflight_write` pode ter sido zerado no trancar com a thread ainda gravando: o `Writer` é quem diz
@@ -2175,6 +2184,7 @@ impl KeysApp {
     fn guard_for(&self, tag: save::Tag) -> Option<save::Guard> {
         let epoch = match tag {
             save::Tag::Snapshot { epoch, .. } | save::Tag::Special { epoch } | save::Tag::Rekey { epoch } => epoch,
+            save::Tag::CleanUp => return None,
         };
         if epoch != self.session_epoch || self.session.is_none() {
             return None;
@@ -2275,6 +2285,14 @@ impl KeysApp {
                 }
                 if current && self.is_dirty() && self.session.is_some() && self.write_wait.is_none() {
                     self.request_save();
+                }
+            }
+            save::Tag::CleanUp => {
+                let path = self.cleanup_paths.pop_front().unwrap_or_default();
+                match (&done.result, &done.rekey) {
+                    (Ok(_), Some(cleanup)) => self.note_rekey_cleanup(&path, cleanup),
+                    // Nothing was pending, or the order ended without a result: the disk says what is left.
+                    _ => self.check_rekey_pending(),
                 }
             }
             save::Tag::Special { epoch } => {
@@ -3622,12 +3640,9 @@ impl KeysApp {
         };
         let (results, closed) = jobs::drain(&rx);
         for sent in results {
-            // Resultado de uma geração antiga (o usuário cancelou): ignora. A clean-up's result is about the disk,
-            // not about the session that asked: what the disk now says is read again even then.
+            // Resultado de uma geração antiga (o usuário cancelou): ignora.
             if sent.generation == self.job_generation {
                 self.apply_job(sent.result, ctx);
-            } else if matches!(sent.result, JobResult::RekeyCleaned { .. }) {
-                self.check_rekey_pending();
             }
         }
         if closed {
@@ -3650,7 +3665,7 @@ impl KeysApp {
         self.job_label = None;
         match result {
             JobResult::Unlocked(Ok(unlocked)) => {
-                let Unlocked { path, raw, session, quick, file_bytes, known, base, rekey } = unlocked;
+                let Unlocked { path, raw, session, quick, file_bytes, known, base, cleanup } = unlocked;
                 self.vault_bytes = file_bytes;
                 if quick {
                     self.store_quick_key(&session);
@@ -3662,16 +3677,12 @@ impl KeysApp {
                 remember_last_path(&self.state_file, &path);
                 self.quick_ativa = self.path_has_stored_key();
                 // Nothing pending found is news too: a warning learned earlier (the mark went in the meantime) goes.
-                match &rekey {
-                    Some(cleanup) => self.note_rekey_cleanup(&path, cleanup),
+                match cleanup {
+                    Some(opened) => self.queue_rekey_cleanup(path.clone(), opened),
                     None => self.check_rekey_pending(),
                 }
             }
             JobResult::Unlocked(Err(e)) => self.err = Some(self.job_error(e)),
-            JobResult::RekeyCleaned { path, cleanup } => match cleanup {
-                Some(cleanup) => self.note_rekey_cleanup(&path, &cleanup),
-                None => self.check_rekey_pending(),
-            },
             JobResult::Created(Ok(created)) => {
                 let Created { path, file, raw, session, quick } = created;
                 // Gravação atômica aqui: poucos KB e é ela que decide se o
@@ -5736,11 +5747,6 @@ impl KeysApp {
             self.check_rekey_pending();
         }
         self.path_editing = false;
-        if self.job_label.is_none()
-            && let Some((path, file)) = self.quick_cleanup.take()
-        {
-            self.start_job(ctx, tr("finishing the master password change…"), Job::RekeyCleanup { path, file });
-        }
         // Ctrl+K: a paleta (o Keys não dá outro uso ao atalho).
         if craft_palette::Palette::shortcut_pressed(ctx) {
             self.palette.toggle();

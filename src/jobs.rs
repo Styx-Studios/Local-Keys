@@ -86,12 +86,6 @@ pub enum Job {
         base: serde_json::Value,
         other: serde_json::Value,
     },
-    /// Finishes the clean-up a master-password change of the vault at `path` left, with `file`, the bytes that
-    /// just opened (the quick unlock, which reads the vault on the interface thread, hands its clean-up here).
-    RekeyCleanup {
-        path: String,
-        file: Vec<u8>,
-    },
 }
 
 /// Cofre destrancado pronto pra `adopt` — nada de estado do app aqui.
@@ -106,9 +100,9 @@ pub struct Unlocked {
     pub known: localkeys_core::vault_file::Known,
     /// The base of the three-way join with a version changed on disk (computed here, off the interface thread).
     pub base: Box<localkeys_core::disk_merge::Base>,
-    /// The clean-up a master-password change of this vault left unfinished, done now that the vault opened
-    /// (`None`: nothing was pending).
-    pub rekey: Option<localkeys_core::rekey::RekeyCleanup>,
+    /// The bytes that opened, when a mark of an unfinished master-password change sits beside the vault: the
+    /// window queues the clean-up with them on the write thread (`None`: no mark).
+    pub cleanup: Option<Vec<u8>>,
 }
 
 /// Cofre novo: o `.tkeys` já cifrado (a gravação fica na UI).
@@ -201,11 +195,6 @@ pub enum JobResult {
     MergeOtherOpened(Result<OpenedOther, JobError>),
     /// O cofre juntado + o resumo, prontos para a tela confirmar e gravar.
     MergeOtherReady(Result<MergeReady, JobError>),
-    /// How far the clean-up of [`Job::RekeyCleanup`] got (`None`: nothing was pending).
-    RekeyCleaned {
-        path: String,
-        cleanup: Option<localkeys_core::rekey::RekeyCleanup>,
-    },
 }
 
 /// Um resultado de job com a GERAÇÃO de quem o pediu. A UI guarda a geração do job atual: um resultado de uma
@@ -255,10 +244,6 @@ fn run(job: Job) -> JobResult {
         Job::ExportVault { target, raw, ids, password, params } => JobResult::VaultExported(export_vault(target, &raw, &ids, &password, params)),
         Job::MergeOtherOpen { path, password } => JobResult::MergeOtherOpened(open_other(&path, &password)),
         Job::MergeOther { path, base, other } => JobResult::MergeOtherReady(join_other(path, &base, &other)),
-        Job::RekeyCleanup { path, file } => {
-            let cleanup = localkeys_core::rekey::resolve_pending(std::path::Path::new(&path), &file);
-            JobResult::RekeyCleaned { path, cleanup }
-        }
     }
 }
 
@@ -276,10 +261,11 @@ fn unlock(path: &str, password: &str, quick: bool) -> Result<Unlocked, JobError>
     let (plaintext, session) = crypto::open_vault(password, &file).map_err(crypto_err)?;
     let raw = serde_json::from_slice::<serde_json::Value>(&plaintext).map_err(|_| JobError::Msg("vault não é JSON válido".into()))?;
     let base = Box::new(localkeys_core::disk_merge::Base::of(&raw));
-    // The file just decrypted, so it is a good vault: an unfinished clean-up of a password change uses it.
-    let rekey = localkeys_core::rekey::resolve_pending(std::path::Path::new(path), &file);
+    // The file just decrypted, so it is a good vault: an unfinished clean-up of a password change uses it, on the
+    // write thread (in turn with the saves and with a password change still being written).
+    let cleanup = localkeys_core::rekey::has_mark(std::path::Path::new(path)).then(|| file.clone());
     Ok(Unlocked {
-        rekey,
+        cleanup,
         path: path.to_string(),
         raw,
         session,

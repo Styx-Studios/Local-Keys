@@ -40,6 +40,9 @@ pub enum Tag {
     Rekey {
         epoch: u64,
     },
+    /// The clean-up a master-password change left unfinished ([`Body::CleanUp`]). Its result is about the disk,
+    /// not a session: it counts whichever vault is open when it comes back.
+    CleanUp,
 }
 
 /// O conteúdo do arquivo.
@@ -49,6 +52,10 @@ pub enum Body {
     /// The vault already sealed under a NEW master password (the change re-encrypts it in its job). Its file is
     /// saved with [`rekey::save_rekeyed`]: the `.bak` becomes a copy of it, never the old-password file.
     Rekeyed(Vec<u8>),
+    /// Not a write of the vault: the clean-up a master-password change left unfinished, with the bytes of the vault
+    /// that just opened (`rekey::resolve_pending`). It goes through this thread because it writes beside the vault:
+    /// it never runs together with a save or with the next password change, which waits its turn here.
+    CleanUp(Vec<u8>),
 }
 
 /// Uma gravação: o conteúdo e os destinos, na ordem.
@@ -162,6 +169,7 @@ impl Writer {
             !matches!(write.body, Body::Rekeyed(_)) || matches!(tag, Tag::Rekey { .. }),
             "a re-encrypted vault must be written as a password change"
         );
+        debug_assert!(matches!(write.body, Body::CleanUp(_)) == matches!(tag, Tag::CleanUp), "a clean-up goes with its own tag");
         let (tx, rx) = std::sync::mpsc::channel();
         let gate = self.gate.clone();
         let spawned = std::thread::Builder::new().name("keys-save".into()).spawn(move || {
@@ -252,6 +260,16 @@ fn run(write: Write, gate: &Gate) -> Result<Ran, WriteError> {
     let mut base = None;
     let mut new_key = false;
     let sealed = match write.body {
+        Body::CleanUp(opened) => {
+            gate.checkpoint();
+            let mut cleanup = None;
+            for target in &write.targets {
+                if let Some(done) = rekey::resolve_pending(target, &opened) {
+                    cleanup = Some(done);
+                }
+            }
+            return Ok(Ran { size: 0, known: Known::of(&opened), base: None, rekey: cleanup });
+        }
         Body::Rekeyed(file) => {
             new_key = true;
             file

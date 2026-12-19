@@ -5801,6 +5801,8 @@ fn unlock_with(harness: &mut Harness<'_, KeysApp>, password: &str) {
     let ctx = harness.ctx.clone();
     harness.state_mut().unlock(&ctx);
     wait_for_job(harness);
+    // A pending clean-up the unlock found runs on the write thread, after it.
+    wait_writes_in(harness);
 }
 
 /// The window shows a line that says a file still opens with the old password.
@@ -5989,10 +5991,10 @@ fn an_unlock_with_nothing_pending_clears_a_stale_warning() {
     assert!(!shows_old_password_warning(&mut harness), "nothing is pending any more");
 }
 
-/// The quick unlock found a pending clean-up: it runs as a job after the first frame, not on the thread that
-/// opens the window, and its result reaches the window like the unlock's.
+/// The quick unlock found a pending clean-up: it goes to the write thread, not done on the thread that opens the
+/// window, and its result reaches the window.
 #[test]
-fn the_quick_unlock_hands_a_pending_clean_up_to_a_job() {
+fn the_quick_unlock_hands_a_pending_clean_up_to_the_write_thread() {
     let dir = scratch("rekey-quick");
     std::fs::create_dir_all(&dir).expect("pasta do teste");
     let path = dir.join("cofre.tkeys");
@@ -6004,15 +6006,48 @@ fn the_quick_unlock_hands_a_pending_clean_up_to_a_job() {
     let mut app = app("rekey-quick", Prefs::new("en", ThemeMode::Dark));
     app.path = path.display().to_string();
     // What `try_quick_unlock` leaves when the vault it opened has a pending clean-up.
-    app.quick_cleanup = Some((app.path.clone(), new));
+    app.queue_rekey_cleanup(app.path.clone(), new);
+    assert!(localkeys_core::rekey::marker_path(&path).exists(), "nothing ran on this thread");
     let mut harness = harness(app);
-    wait_for_job(&mut harness);
-    assert!(harness.state().quick_cleanup.is_none(), "the job took it");
+    wait_writes_in(&mut harness);
     assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new(), "the old-password backup is gone");
     assert!(!localkeys_core::rekey::marker_path(&path).exists());
     assert!(!shows_old_password_warning(&mut harness));
 }
 
+/// The clean-up the quick unlock queued and a master-password change made right after it: they run one after
+/// the other on the write thread, so the clean-up never writes the `.bak` while the change does (which could
+/// leave the new `.bak` replaced by the vault under the password before). The change waits its turn.
+#[test]
+fn a_queued_clean_up_and_the_next_password_change_never_overlap() {
+    let mut app = unlocked("rekey-queue-order", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("rekey-queue-order");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let path = PathBuf::from(&app.path);
+    let opened = std::fs::read(&path).expect("vault");
+    std::fs::write(
+        localkeys_core::vault_file::backup_path(&path),
+        crate::crypto::create_vault_with("antiga", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("older vault").0,
+    )
+    .expect("older backup");
+    std::fs::write(localkeys_core::rekey::marker_path(&path), crate::crypto::read_salt(&opened).expect("salt")).expect("mark");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    let hold = harness.state().writer.hold_next(1);
+    harness.state_mut().queue_rekey_cleanup(path.display().to_string(), opened);
+    run_until_held(&mut harness);
+    // The clean-up holds the write thread: the change is queued behind it, not run beside it.
+    finish_rekey(&mut harness, &path);
+    assert!(harness.state().inflight_write == Some(crate::save::Tag::CleanUp), "the clean-up is the write in flight");
+    hold.release();
+    wait_writes_in(&mut harness);
+    assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new());
+    assert_eq!(files_opening_with(&dir, "antiga"), Vec::<String>::new());
+    assert_eq!(files_opening_with(&dir, "senha-nova"), vec!["cofre.tkeys".to_string(), "cofre.tkeys.bak".to_string()]);
+    assert!(!localkeys_core::rekey::marker_path(&path).exists());
+}
 /// "Lock without saving" while the change is still being written, then unlock: the result arrives during the
 /// unlock and its warning is not wiped by the unlock.
 #[test]

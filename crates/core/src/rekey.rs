@@ -155,6 +155,12 @@ pub fn cleanup_pending(path: &Path) -> bool {
     pending_with(path, header_salt)
 }
 
+/// Whether a mark sits beside the vault at `path`, damaged or not (only the mark is read): then the vault that just
+/// opened goes to [`resolve_pending`], which settles every case, a damaged mark included.
+pub fn has_mark(path: &Path) -> bool {
+    !matches!(read_mark(path), Mark::Absent)
+}
+
 /// [`cleanup_pending`] with the header reader as a parameter (a test proves the vault is not read).
 fn pending_with(path: &Path, header_salt: fn(&Path) -> Option<HeaderSalt>) -> bool {
     // The mark first: with none, nothing else is read (the vault may sit in a folder that hangs on access).

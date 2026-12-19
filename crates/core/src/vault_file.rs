@@ -208,15 +208,24 @@ impl Staged {
         for _ in 0..64 {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = target.with_file_name(temp_name(name, id));
+            // Registered BEFORE the file exists: a clean-up listing the folder in between must not take it for
+            // an orphan. Taken back out when the create fails.
+            let registered = path.file_name().map(std::ffi::OsStr::to_os_string);
+            if let Some(name) = &registered {
+                live_temps().insert(name.clone());
+            }
             match (steps.create)(&path) {
-                Ok(file) => {
-                    if let Some(name) = path.file_name() {
-                        live_temps().insert(name.to_os_string());
+                Ok(file) => return Ok(Self { path, file: Some(file), committed: false }),
+                Err(error) => {
+                    if let Some(name) = &registered {
+                        live_temps().remove(name);
                     }
-                    return Ok(Self { path, file: Some(file), committed: false });
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        last = error;
+                    } else {
+                        return Err(error);
+                    }
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = error,
-                Err(error) => return Err(error),
             }
         }
         Err(last)
@@ -361,6 +370,30 @@ mod tests {
             assert_eq!(fs::read(&path).expect("read"), b"original");
             assert_eq!(scratch.entries(), ["v.tkeys"], "a temp file stayed behind");
         }
+    }
+
+    /// A temp file's name is registered as live before the file exists, so a clean-up that lists the folder
+    /// between the create and the registration never takes it for a dead write's; a failed create takes it back.
+    #[test]
+    fn a_temp_name_is_live_before_its_file_exists() {
+        fn create_seeing_live(path: &Path) -> io::Result<File> {
+            let name = path.file_name().expect("name");
+            assert!(is_live_temp(name), "'{}' is not live while being created", path.display());
+            create_new(path)
+        }
+        static REFUSED: std::sync::Mutex<Option<std::ffi::OsString>> = std::sync::Mutex::new(None);
+        fn create_refused_seeing_live(path: &Path) -> io::Result<File> {
+            let name = path.file_name().expect("name");
+            assert!(is_live_temp(name));
+            *REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.to_os_string());
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "refused"))
+        }
+        let scratch = Scratch::new("live-before-create");
+        let path = scratch.vault(b"original");
+        write_with(&path, b"novo", &Steps { create: create_seeing_live, ..SYSTEM }).expect("write");
+        assert!(write_with(&path, b"outro", &Steps { create: create_refused_seeing_live, ..SYSTEM }).is_err());
+        let refused = REFUSED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().expect("the create ran");
+        assert!(!is_live_temp(&refused), "the name of the failed create is not left registered");
     }
 
     /// Another program holds the vault without letting it be replaced: the save fails, nothing changes.
