@@ -5966,6 +5966,29 @@ fn a_pending_clean_up_found_on_disk_warns_before_any_unlock() {
     assert!(!shows_old_password_warning(&mut harness), "the next check finds nothing pending");
 }
 
+/// The warning was on, and the mark went in the meantime (deleted by hand, or by a clean-up whose answer was
+/// dropped): the unlock finds nothing pending and the warning goes, instead of staying on until the next lock.
+#[test]
+fn an_unlock_with_nothing_pending_clears_a_stale_warning() {
+    let dir = scratch("rekey-stale-warning");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    let path = dir.join("cofre.tkeys");
+    let old = crate::crypto::create_vault_with("qa", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("old vault").0;
+    let new = crate::crypto::create_vault_with("senha-nova", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("new vault").0;
+    std::fs::write(&path, &new).expect("vault rewritten");
+    std::fs::write(localkeys_core::vault_file::backup_path(&path), &old).expect("old backup");
+    let mark = localkeys_core::rekey::marker_path(&path);
+    std::fs::write(&mark, crate::crypto::read_salt(&new).expect("salt")).expect("mark");
+    let mut app = app("rekey-stale-warning", Prefs::new("en", ThemeMode::Dark));
+    app.path = path.display().to_string();
+    let mut harness = harness(app);
+    assert!(shows_old_password_warning(&mut harness));
+    std::fs::remove_file(&mark).expect("the mark goes");
+    unlock_with(&mut harness, "senha-nova");
+    assert!(!harness.state().locked(), "unlocked: {:?}", harness.state().err);
+    assert!(!shows_old_password_warning(&mut harness), "nothing is pending any more");
+}
+
 /// The quick unlock found a pending clean-up: it runs as a job after the first frame, not on the thread that
 /// opens the window, and its result reaches the window like the unlock's.
 #[test]

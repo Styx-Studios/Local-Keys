@@ -3622,9 +3622,12 @@ impl KeysApp {
         };
         let (results, closed) = jobs::drain(&rx);
         for sent in results {
-            // Resultado de uma geração antiga (o usuário cancelou): ignora.
+            // Resultado de uma geração antiga (o usuário cancelou): ignora. A clean-up's result is about the disk,
+            // not about the session that asked: what the disk now says is read again even then.
             if sent.generation == self.job_generation {
                 self.apply_job(sent.result, ctx);
+            } else if matches!(sent.result, JobResult::RekeyCleaned { .. }) {
+                self.check_rekey_pending();
             }
         }
         if closed {
@@ -3648,9 +3651,6 @@ impl KeysApp {
         match result {
             JobResult::Unlocked(Ok(unlocked)) => {
                 let Unlocked { path, raw, session, quick, file_bytes, known, base, rekey } = unlocked;
-                if let Some(cleanup) = &rekey {
-                    self.note_rekey_cleanup(&path, cleanup);
-                }
                 self.vault_bytes = file_bytes;
                 if quick {
                     self.store_quick_key(&session);
@@ -3661,6 +3661,11 @@ impl KeysApp {
                 self.disk_base = Some(*base);
                 remember_last_path(&self.state_file, &path);
                 self.quick_ativa = self.path_has_stored_key();
+                // Nothing pending found is news too: a warning learned earlier (the mark went in the meantime) goes.
+                match &rekey {
+                    Some(cleanup) => self.note_rekey_cleanup(&path, cleanup),
+                    None => self.check_rekey_pending(),
+                }
             }
             JobResult::Unlocked(Err(e)) => self.err = Some(self.job_error(e)),
             JobResult::RekeyCleaned { path, cleanup } => match cleanup {
