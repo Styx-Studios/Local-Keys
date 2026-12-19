@@ -5729,6 +5729,52 @@ fn a_late_rekey_result_still_invalidates_the_quick_unlock_key() {
     assert_eq!(harness.state().quick_invalidated, vec![path], "a chave do keyring foi invalidada");
 }
 
+/// The files in `dir` that still open with `password`.
+fn files_opening_with(dir: &Path, password: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("list the vault's folder")
+        .filter_map(Result::ok)
+        .filter(|entry| std::fs::read(entry.path()).is_ok_and(|bytes| crate::crypto::decrypt_vault(password, &bytes).is_ok()))
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The vault was saved twice (so a `.bak` encrypted with the old password sits beside it), then the master
+/// password is changed: once the change is done, no file beside the vault opens with the old password, and the
+/// vault and its backup open with the new one.
+#[test]
+fn a_master_password_change_leaves_no_file_that_opens_with_the_old_password() {
+    let mut app = unlocked("rekey-old-backup", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("rekey-old-backup");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let a = item_id(&app, "account.matrix.org");
+    app.toggle_favorite(&a);
+    wait_writes(&mut app);
+    let path = PathBuf::from(&app.path);
+    assert_eq!(files_opening_with(&dir, "qa"), ["cofre.tkeys", "cofre.tkeys.bak"], "the setup has an old-password backup");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    // What `change_master` does before its job, and the job's result (re-encrypted with cheap KDF params:
+    // the real job's Argon2id is minutes in a debug build).
+    assert!(harness.state_mut().flush_saves());
+    harness.state_mut().write_wait = Some(crate::WriteWait::Rekey);
+    let plaintext = crate::crypto::decrypt_vault("qa", &std::fs::read(&path).expect("vault")).expect("opens with the old password");
+    let params = crate::crypto::KdfParams { m_cost: 8, t_cost: 1, p_cost: 1 };
+    let file = crate::crypto::create_vault_with("senha-nova", &plaintext, params).expect("re-encrypt").0;
+    let ctx = harness.ctx.clone();
+    let renewed = crate::jobs::Renewed { path: path.display().to_string(), file };
+    harness.state_mut().apply_job(crate::jobs::JobResult::MasterChanged(Ok(renewed)), &ctx);
+    wait_writes_in(&mut harness);
+    assert!(harness.state().locked(), "the change locks the vault: {:?}", harness.state().err);
+    assert!(harness.state().err.is_none(), "no error: {:?}", harness.state().err);
+    assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new(), "a file beside the vault still opens with the old password");
+    assert_eq!(files_opening_with(&dir, "senha-nova"), ["cofre.tkeys", "cofre.tkeys.bak"]);
+}
+
 /// Sem caminho do cofre não há onde gravar: a edição é recusada com erro claro em vez de marcar o cofre como
 /// sujo para sempre.
 #[test]
