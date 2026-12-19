@@ -86,6 +86,12 @@ pub enum Job {
         base: serde_json::Value,
         other: serde_json::Value,
     },
+    /// Finishes the clean-up a master-password change of the vault at `path` left, with `file`, the bytes that
+    /// just opened (the quick unlock, which reads the vault on the interface thread, hands its clean-up here).
+    RekeyCleanup {
+        path: String,
+        file: Vec<u8>,
+    },
 }
 
 /// Cofre destrancado pronto pra `adopt` — nada de estado do app aqui.
@@ -195,6 +201,11 @@ pub enum JobResult {
     MergeOtherOpened(Result<OpenedOther, JobError>),
     /// O cofre juntado + o resumo, prontos para a tela confirmar e gravar.
     MergeOtherReady(Result<MergeReady, JobError>),
+    /// How far the clean-up of [`Job::RekeyCleanup`] got (`None`: nothing was pending).
+    RekeyCleaned {
+        path: String,
+        cleanup: Option<localkeys_core::rekey::RekeyCleanup>,
+    },
 }
 
 /// Um resultado de job com a GERAÇÃO de quem o pediu. A UI guarda a geração do job atual: um resultado de uma
@@ -244,6 +255,10 @@ fn run(job: Job) -> JobResult {
         Job::ExportVault { target, raw, ids, password, params } => JobResult::VaultExported(export_vault(target, &raw, &ids, &password, params)),
         Job::MergeOtherOpen { path, password } => JobResult::MergeOtherOpened(open_other(&path, &password)),
         Job::MergeOther { path, base, other } => JobResult::MergeOtherReady(join_other(path, &base, &other)),
+        Job::RekeyCleanup { path, file } => {
+            let cleanup = localkeys_core::rekey::resolve_pending(std::path::Path::new(&path), &file);
+            JobResult::RekeyCleaned { path, cleanup }
+        }
     }
 }
 

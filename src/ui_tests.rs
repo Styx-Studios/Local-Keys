@@ -5957,6 +5957,30 @@ fn a_pending_clean_up_found_on_disk_warns_before_any_unlock() {
     assert!(!shows_old_password_warning(&harness), "the next check finds nothing pending");
 }
 
+/// The quick unlock found a pending clean-up: it runs as a job after the first frame, not on the thread that
+/// opens the window, and its result reaches the window like the unlock's.
+#[test]
+fn the_quick_unlock_hands_a_pending_clean_up_to_a_job() {
+    let dir = scratch("rekey-quick");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    let path = dir.join("cofre.tkeys");
+    let old = crate::crypto::create_vault_with("qa", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("old vault").0;
+    let new = crate::crypto::create_vault_with("senha-nova", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("new vault").0;
+    std::fs::write(&path, &new).expect("vault rewritten");
+    std::fs::write(localkeys_core::vault_file::backup_path(&path), &old).expect("old backup");
+    std::fs::write(localkeys_core::rekey::marker_path(&path), crate::crypto::read_salt(&new).expect("salt")).expect("mark");
+    let mut app = app("rekey-quick", Prefs::new("en", ThemeMode::Dark));
+    app.path = path.display().to_string();
+    // What `try_quick_unlock` leaves when the vault it opened has a pending clean-up.
+    app.quick_cleanup = Some((app.path.clone(), new));
+    let mut harness = harness(app);
+    wait_for_job(&mut harness);
+    assert!(harness.state().quick_cleanup.is_none(), "the job took it");
+    assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new(), "the old-password backup is gone");
+    assert!(!localkeys_core::rekey::marker_path(&path).exists());
+    assert!(!shows_old_password_warning(&harness));
+}
+
 /// "Lock without saving" while the change is still being written, then unlock: the result arrives during the
 /// unlock and its warning is not wiped by the unlock.
 #[test]

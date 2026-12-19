@@ -1412,6 +1412,9 @@ struct KeysApp {
     rekey_pending: bool,
     /// The vault path the last check was about: a different one on screen triggers the next check.
     rekey_checked: Option<String>,
+    /// The vault the quick unlock opened, with its bytes, when a password change's clean-up waits for it: the job
+    /// starts at the next frame with no other job running.
+    quick_cleanup: Option<(String, Vec<u8>)>,
     /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
     app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
@@ -1584,6 +1587,7 @@ impl KeysApp {
             rekey_warning: None,
             rekey_pending: false,
             rekey_checked: None,
+            quick_cleanup: None,
             app_ctx: egui::Context::default(),
             #[cfg(windows)]
             _tray: None,
@@ -1922,10 +1926,10 @@ impl KeysApp {
         match crypto::open_with_key(&key, &file) {
             Ok((plaintext, session)) => match serde_json::from_slice::<serde_json::Value>(&plaintext) {
                 Ok(raw) => {
-                    // Only when a password change left its clean-up unfinished (rare): then the backup is rewritten
-                    // here, on this thread, as the job's unlock does on its own.
-                    if let Some(cleanup) = rekey::resolve_pending(std::path::Path::new(&path), &file) {
-                        self.note_rekey_cleanup(&path, &cleanup);
+                    // A clean-up a password change left unfinished runs as a job after the first frame (writing the
+                    // backup is no work for the thread that opens the window); reading the headers here is cheap.
+                    if rekey::cleanup_pending(std::path::Path::new(&path)) {
+                        self.quick_cleanup = Some((path.clone(), file.clone()));
                     }
                     self.path = path.clone();
                     let base = disk_merge::Base::of(&raw);
@@ -3610,6 +3614,10 @@ impl KeysApp {
                 self.quick_ativa = self.path_has_stored_key();
             }
             JobResult::Unlocked(Err(e)) => self.err = Some(self.job_error(e)),
+            JobResult::RekeyCleaned { path, cleanup } => match cleanup {
+                Some(cleanup) => self.note_rekey_cleanup(&path, &cleanup),
+                None => self.check_rekey_pending(),
+            },
             JobResult::Created(Ok(created)) => {
                 let Created { path, file, raw, session, quick } = created;
                 // Gravação atômica aqui: poucos KB e é ela que decide se o
@@ -5671,6 +5679,11 @@ impl KeysApp {
         // again. Only then, not at every frame.
         if self.rekey_checked.as_deref() != Some(self.path.trim()) {
             self.check_rekey_pending();
+        }
+        if self.job_label.is_none()
+            && let Some((path, file)) = self.quick_cleanup.take()
+        {
+            self.start_job(ctx, tr("finishing the master password change…"), Job::RekeyCleanup { path, file });
         }
         // Ctrl+K: a paleta (o Keys não dá outro uso ao atalho).
         if craft_palette::Palette::shortcut_pressed(ctx) {
