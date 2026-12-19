@@ -1415,6 +1415,10 @@ struct KeysApp {
     /// The vault the quick unlock opened, with its bytes, when a password change's clean-up waits for it: the job
     /// starts at the next frame with no other job running.
     quick_cleanup: Option<(String, Vec<u8>)>,
+    /// The check of the disk for a pending clean-up still running: the path it is about and where the answer comes.
+    rekey_check: Option<(String, std::sync::mpsc::Receiver<bool>)>,
+    /// A vault path field had the keyboard focus in the last frame (the path is being typed: no check yet).
+    path_editing: bool,
     /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
     app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
@@ -1588,6 +1592,8 @@ impl KeysApp {
             rekey_pending: false,
             rekey_checked: None,
             quick_cleanup: None,
+            rekey_check: None,
+            path_editing: false,
             app_ctx: egui::Context::default(),
             #[cfg(windows)]
             _tray: None,
@@ -2349,11 +2355,54 @@ impl KeysApp {
     /// longer backs (the mark was deleted by hand) goes.
     fn check_rekey_pending(&mut self) {
         let path = self.path.trim().to_string();
-        self.rekey_pending = !path.is_empty() && rekey::cleanup_pending(std::path::Path::new(&path));
-        if !self.rekey_pending && self.rekey_warning.as_ref().is_some_and(|(warned, _)| *warned == path) {
+        self.rekey_checked = Some(path.clone());
+        if path.is_empty() {
+            self.rekey_check = None;
+            self.apply_rekey_check(&path, false);
+            return;
+        }
+        // Off the interface thread: even reading only the mark's metadata can hang on a cloud-only or offline
+        // folder. A newer check replaces an older one still running (its answer is dropped).
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.app_ctx.clone();
+        let asked = path.clone();
+        let spawned = std::thread::Builder::new().name("keys-rekey-check".into()).spawn(move || {
+            let _ = tx.send(rekey::cleanup_pending(std::path::Path::new(&asked)));
+            ctx.request_repaint();
+        });
+        match spawned {
+            Ok(_) => self.rekey_check = Some((path, rx)),
+            // No thread to spare: the check runs here rather than not at all.
+            Err(_) => {
+                self.rekey_check = None;
+                let pending = rekey::cleanup_pending(std::path::Path::new(&path));
+                self.apply_rekey_check(&path, pending);
+            }
+        }
+    }
+
+    /// The answer of the check started by [`Self::check_rekey_pending`], once it is back (without waiting).
+    fn poll_rekey_check(&mut self) {
+        let Some((path, rx)) = self.rekey_check.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(pending) => self.apply_rekey_check(&path, pending),
+            Err(std::sync::mpsc::TryRecvError::Empty) => self.rekey_check = Some((path, rx)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    /// What the disk said about the vault at `path`: it counts only while that vault is still the one on screen.
+    /// A detail kept in memory that the disk no longer backs (the mark was deleted by hand) goes.
+    fn apply_rekey_check(&mut self, path: &str, pending: bool) {
+        if path != self.path.trim() {
+            return;
+        }
+        self.rekey_pending = pending;
+        if !pending && self.rekey_warning.as_ref().is_some_and(|(warned, _)| warned == path) {
             self.rekey_warning = None;
         }
-        self.rekey_checked = Some(path);
     }
 
     /// The warning about an unfinished clean-up after a master-password change of the vault on screen (the lock
@@ -5675,11 +5724,13 @@ impl KeysApp {
         self.poll_jobs(ctx);
         // Gravação do cofre (fora da thread da interface): o resultado aplica a versão salva e segue a fila.
         self.poll_writes();
-        // The vault on screen changed (picked, typed, opened): what the disk says about a pending clean-up is read
-        // again. Only then, not at every frame.
-        if self.rekey_checked.as_deref() != Some(self.path.trim()) {
+        // The vault on screen changed (picked, opened, or typed and the field left): what the disk says about a
+        // pending clean-up is read again, off this thread. Not while the path is being typed, not at every frame.
+        self.poll_rekey_check();
+        if !self.path_editing && self.rekey_checked.as_deref() != Some(self.path.trim()) {
             self.check_rekey_pending();
         }
+        self.path_editing = false;
         if self.job_label.is_none()
             && let Some((path, file)) = self.quick_cleanup.take()
         {
@@ -5817,7 +5868,8 @@ impl KeysApp {
         egui::Grid::new("unlock").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
             let label = ui.label(".tkeys");
             ui.horizontal(|ui| {
-                ui.add(line(&mut self.path).hint_text("C:\\...\\cofre.tkeys").desired_width(field)).labelled_by(label.id);
+                let typed = ui.add(line(&mut self.path).hint_text("C:\\...\\cofre.tkeys").desired_width(field)).labelled_by(label.id);
+                self.path_editing |= typed.has_focus();
                 if ui.button("…").on_hover_text(tr("Choose file…")).clicked() {
                     let dialog = self.file_dialog().add_filter("Cofre LocalKeys (.tkeys)", &["tkeys"]);
                     let _ = self.pickers.ask(
@@ -5874,7 +5926,8 @@ impl KeysApp {
         egui::Grid::new("new").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
             let label = ui.label(".tkeys");
             ui.horizontal(|ui| {
-                ui.add(line(&mut self.path).hint_text("C:\\...\\novo-cofre.tkeys").desired_width(field)).labelled_by(label.id);
+                let typed = ui.add(line(&mut self.path).hint_text("C:\\...\\novo-cofre.tkeys").desired_width(field)).labelled_by(label.id);
+                self.path_editing |= typed.has_focus();
                 if ui.button("…").on_hover_text(tr("Choose file…")).clicked() {
                     let dialog = self.file_dialog().add_filter("Cofre LocalKeys (.tkeys)", &["tkeys"]).set_file_name("novo-cofre.tkeys");
                     let _ = self.pickers.ask(

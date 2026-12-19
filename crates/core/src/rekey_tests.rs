@@ -63,6 +63,18 @@ fn an_oversized_mark_is_damaged_and_not_read() {
     assert_eq!(fs::read(vault_file::backup_path(&path)).expect("bak"), bak, "nothing is touched");
 }
 
+/// Without a mark the vault itself is never opened: on a cloud-only or offline folder that would hang the
+/// window, and the check runs at every start.
+#[test]
+fn without_a_mark_the_vault_is_not_read() {
+    fn must_not_read(file: &Path) -> Option<HeaderSalt> {
+        panic!("'{}' was opened although there is no mark", file.display())
+    }
+    let scratch = Scratch::new("rekey-no-read");
+    let path = scratch.vault(&sealed("new"));
+    assert!(!pending_with(&path, must_not_read));
+}
+
 /// What the window is told from the disk alone, case by case.
 #[test]
 fn a_pending_clean_up_is_read_from_the_disk() {

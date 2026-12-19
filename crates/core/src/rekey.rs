@@ -150,11 +150,21 @@ fn rekey_with(path: &Path, bytes: &[u8], expect: Option<&Known>, steps: &RekeySt
 /// lists the vault's salt, or a damaged mark sits beside a backup that is not of this vault. For the window,
 /// when the vault's path is set or changes and after each clean-up, never at every frame.
 pub fn cleanup_pending(path: &Path) -> bool {
+    pending_with(path, header_salt)
+}
+
+/// [`cleanup_pending`] with the header reader as a parameter (a test proves the vault is not read).
+fn pending_with(path: &Path, header_salt: fn(&Path) -> Option<HeaderSalt>) -> bool {
+    // The mark first: with none, nothing else is read (the vault may sit in a folder that hangs on access).
+    let mark = read_mark(path);
+    if matches!(mark, Mark::Absent) {
+        return false;
+    }
     let current = header_salt(path).and_then(|found| match found {
         HeaderSalt::Salt(salt) => Some(salt),
         HeaderSalt::Unreadable => None,
     });
-    match read_mark(path) {
+    match mark {
         Mark::Absent => false,
         Mark::Listed(listed) => current.is_some_and(|salt| lists(&listed, &salt)),
         Mark::Damaged(_) => match header_salt(&vault_file::backup_path(path)) {

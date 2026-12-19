@@ -5804,7 +5804,16 @@ fn unlock_with(harness: &mut Harness<'_, KeysApp>, password: &str) {
 }
 
 /// The window shows a line that says a file still opens with the old password.
-fn shows_old_password_warning(harness: &Harness<'_, KeysApp>) -> bool {
+/// Waits first for the check of the disk running off the interface thread, if any, to come back.
+fn shows_old_password_warning(harness: &mut Harness<'_, KeysApp>) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    harness.run_steps(1);
+    while harness.state().rekey_check.is_some() {
+        assert!(std::time::Instant::now() < deadline, "the check of the disk did not come back");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        harness.run_steps(1);
+    }
+    harness.run_steps(1);
     harness.query_by_label_contains("with the old password").is_some()
 }
 
@@ -5835,19 +5844,19 @@ fn the_old_backup_warning_stays_until_an_unlock_removes_the_backup() {
     wait_writes_in(&mut harness);
     assert!(harness.state().locked(), "the change completed");
     assert!(crate::crypto::decrypt_vault("senha-nova", &std::fs::read(&path).expect("vault")).is_ok());
-    assert!(shows_old_password_warning(&harness), "the lock screen warns");
+    assert!(shows_old_password_warning(&mut harness), "the lock screen warns");
     unlock_with(&mut harness, "errada");
     assert!(harness.state().err.is_some(), "the wrong password is reported");
-    assert!(shows_old_password_warning(&harness), "the warning survives a wrong password");
+    assert!(shows_old_password_warning(&mut harness), "the warning survives a wrong password");
     unlock_with(&mut harness, "senha-nova");
     assert!(!harness.state().locked(), "unlocked: {:?}", harness.state().err);
-    assert!(shows_old_password_warning(&harness), "the warning survives the unlock while the old backup is there");
+    assert!(shows_old_password_warning(&mut harness), "the warning survives the unlock while the old backup is there");
     harness.state_mut().lock();
     harness.run_steps(2);
     std::fs::remove_dir_all(&backup).expect("the person removes the folder");
     unlock_with(&mut harness, "senha-nova");
     assert!(!harness.state().locked());
-    assert!(!shows_old_password_warning(&harness), "the clean-up finished at the unlock");
+    assert!(!shows_old_password_warning(&mut harness), "the clean-up finished at the unlock");
     assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new());
     assert_eq!(files_opening_with(&dir, "senha-nova"), ["cofre.tkeys", "cofre.tkeys.bak"]);
 }
@@ -5874,7 +5883,7 @@ fn an_unlock_finishes_a_password_change_cut_after_the_vault_was_rewritten() {
     assert!(!harness.state().locked(), "unlocked: {:?}", harness.state().err);
     assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new(), "the old-password backup is gone");
     assert!(!dir.join("cofre.tkeys.rekey").exists(), "the mark is removed once the clean-up is done");
-    assert!(!shows_old_password_warning(&harness));
+    assert!(!shows_old_password_warning(&mut harness));
 }
 
 /// Another program changed the vault while the new password was being derived: the change writes nothing (the
@@ -5930,7 +5939,7 @@ fn a_late_password_change_with_a_stuck_backup_still_warns() {
     assert!(harness.state().locked());
     assert_eq!(harness.state().quick_invalidated, vec![path.display().to_string()]);
     assert!(crate::crypto::decrypt_vault("senha-nova", &std::fs::read(&path).expect("vault")).is_ok());
-    assert!(shows_old_password_warning(&harness), "the lock screen warns");
+    assert!(shows_old_password_warning(&mut harness), "the lock screen warns");
 }
 
 /// The app starts again (a fresh state) with a password change's clean-up still pending beside the vault: the
@@ -5950,11 +5959,11 @@ fn a_pending_clean_up_found_on_disk_warns_before_any_unlock() {
     app.path = path.display().to_string();
     let mut harness = harness(app);
     harness.run_steps(2);
-    assert!(shows_old_password_warning(&harness), "the lock screen warns from what is on disk");
+    assert!(shows_old_password_warning(&mut harness), "the lock screen warns from what is on disk");
     std::fs::remove_file(&mark).expect("the person deletes the mark");
     harness.state_mut().lock();
     harness.run_steps(2);
-    assert!(!shows_old_password_warning(&harness), "the next check finds nothing pending");
+    assert!(!shows_old_password_warning(&mut harness), "the next check finds nothing pending");
 }
 
 /// The quick unlock found a pending clean-up: it runs as a job after the first frame, not on the thread that
@@ -5978,7 +5987,7 @@ fn the_quick_unlock_hands_a_pending_clean_up_to_a_job() {
     assert!(harness.state().quick_cleanup.is_none(), "the job took it");
     assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new(), "the old-password backup is gone");
     assert!(!localkeys_core::rekey::marker_path(&path).exists());
-    assert!(!shows_old_password_warning(&harness));
+    assert!(!shows_old_password_warning(&mut harness));
 }
 
 /// "Lock without saving" while the change is still being written, then unlock: the result arrives during the
@@ -6001,7 +6010,7 @@ fn the_old_backup_warning_survives_locking_while_the_change_is_written() {
     hold.release();
     unlock_with(&mut harness, "senha-nova");
     assert!(!harness.state().locked(), "unlocked: {:?}", harness.state().err);
-    assert!(shows_old_password_warning(&harness), "the warning is still on screen after the unlock");
+    assert!(shows_old_password_warning(&mut harness), "the warning is still on screen after the unlock");
 }
 
 /// Sem caminho do cofre não há onde gravar: a edição é recusada com erro claro em vez de marcar o cofre como
