@@ -140,8 +140,9 @@ pub struct Done {
     /// The fingerprint of the vault written ([`Body::Vault`] only): the base of the next join with a version
     /// changed on disk.
     pub base: Option<Base>,
-    /// How far the clean-up of a master-password change ([`Body::Rekeyed`]) got: the window must say when a file
-    /// beside the vault may still open with the old password.
+    /// How far the clean-up of a master-password change got, at the change ([`Body::Rekeyed`]) or later, at an
+    /// unlock ([`Body::CleanUp`]; `None` there: nothing was pending): the window must say when a file beside the
+    /// vault may still open with the old password.
     pub rekey: Option<RekeyCleanup>,
 }
 
@@ -248,7 +249,8 @@ impl Default for Writer {
     }
 }
 
-/// What a write that succeeded leaves for the interface thread.
+/// What a write that succeeded leaves for the interface thread. For a [`Body::CleanUp`], which writes no vault,
+/// `size` is 0 and `known` is the bytes that opened: the window reads neither for that tag, only `rekey`.
 struct Ran {
     size: u64,
     known: Known,
