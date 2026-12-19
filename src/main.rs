@@ -1408,6 +1408,10 @@ struct KeysApp {
     /// Kept apart from `err`: neither another error nor locking nor unlocking clears it, only a clean-up that finished
     /// (at the change, or at a later unlock of that vault).
     rekey_warning: Option<(String, String)>,
+    /// What the disk said, at the last check, about an unfinished clean-up of the vault at `rekey_checked`.
+    rekey_pending: bool,
+    /// The vault path the last check was about: a different one on screen triggers the next check.
+    rekey_checked: Option<String>,
     /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
     app_ctx: egui::Context,
     /// Viva enquanto o app viver: derruba a bandeja no drop.
@@ -1578,6 +1582,8 @@ impl KeysApp {
             write_started: None,
             rekey_path: None,
             rekey_warning: None,
+            rekey_pending: false,
+            rekey_checked: None,
             app_ctx: egui::Context::default(),
             #[cfg(windows)]
             _tray: None,
@@ -1738,6 +1744,7 @@ impl KeysApp {
         self.state_version = 0;
         self.saved_version = 0;
         self.session_epoch = self.session_epoch.wrapping_add(1);
+        self.check_rekey_pending();
         self.save_err = None;
         self.disk_known = None;
         self.disk_merge_streak = 0;
@@ -2329,17 +2336,31 @@ impl KeysApp {
                 self.rekey_warning = Some((path.to_string(), message));
             }
         }
+        self.check_rekey_pending();
     }
 
-    /// The warning about an unfinished clean-up after a master-password change, when it is about the vault on
-    /// screen (the lock screen's path, or the open vault's).
+    /// Reads from the disk (the vault's and the backup's headers and the mark, nothing decrypted) whether the
+    /// vault on screen has an unfinished clean-up after a password change. Called when the vault's path is set or
+    /// changes, at lock and after each clean-up, never at every frame. A detail kept in memory that the disk no
+    /// longer backs (the mark was deleted by hand) goes.
+    fn check_rekey_pending(&mut self) {
+        let path = self.path.trim().to_string();
+        self.rekey_pending = !path.is_empty() && rekey::cleanup_pending(std::path::Path::new(&path));
+        if !self.rekey_pending && self.rekey_warning.as_ref().is_some_and(|(warned, _)| *warned == path) {
+            self.rekey_warning = None;
+        }
+        self.rekey_checked = Some(path);
+    }
+
+    /// The warning about an unfinished clean-up after a master-password change of the vault on screen (the lock
+    /// screen's path, or the open vault's): the detail of the last try when there is one, a general line when the
+    /// app learned it from the disk only (it was restarted).
     fn rekey_warning_ui(&self, ui: &mut egui::Ui) {
-        let Some((path, message)) = &self.rekey_warning else {
-            return;
-        };
-        if path != self.path.trim() {
+        if !self.rekey_pending {
             return;
         }
+        let detail = self.rekey_warning.as_ref().filter(|(path, _)| path == self.path.trim()).map(|(_, message)| message.as_str());
+        let message = detail.unwrap_or(tr(save::REKEY_PENDING_ON_DISK));
         let warn = Skin::of(ui).warn;
         ui.label(egui::RichText::new(tr("Warning")).strong().color(warn));
         ui.label(egui::RichText::new(message).small().color(warn));
@@ -5646,6 +5667,11 @@ impl KeysApp {
         self.poll_jobs(ctx);
         // Gravação do cofre (fora da thread da interface): o resultado aplica a versão salva e segue a fila.
         self.poll_writes();
+        // The vault on screen changed (picked, typed, opened): what the disk says about a pending clean-up is read
+        // again. Only then, not at every frame.
+        if self.rekey_checked.as_deref() != Some(self.path.trim()) {
+            self.check_rekey_pending();
+        }
         // Ctrl+K: a paleta (o Keys não dá outro uso ao atalho).
         if craft_palette::Palette::shortcut_pressed(ctx) {
             self.palette.toggle();
@@ -5820,7 +5846,7 @@ impl KeysApp {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(format!("{}: {e}", tr("Error"))).color(Skin::of(ui).danger));
         }
-        if self.rekey_warning.is_some() {
+        if self.rekey_pending {
             ui.add_space(4.0);
             self.rekey_warning_ui(ui);
         }

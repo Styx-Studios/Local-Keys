@@ -115,6 +115,10 @@ pub const DISK_WAY_OUT_BUSY: &str = "your changes are still here: wait for the o
 /// What the window says while the clean-up after a master-password change is unfinished (the reasons follow).
 pub const REKEY_PENDING: &str = "the master password was changed, but files beside the vault may still open with the old password and could not be removed; Local Keys tries again each time this vault is unlocked, or you can delete them yourself";
 
+/// What the window says when the disk shows a password change's clean-up unfinished and this run of the app has
+/// no detail of the last try (it was restarted since).
+pub const REKEY_PENDING_ON_DISK: &str = "the clean-up after a master password change of this vault is not finished: a file beside it may still open with the old password; unlock the vault for Local Keys to try again";
+
 /// What the window says when a master-password change wrote the vault but could not read it back to check it
 /// (the reason follows): the old-password backup was kept on purpose, so it must not be deleted yet.
 pub const REKEY_UNVERIFIED: &str = "the vault was saved with the new master password but could not be checked; the backup with the old password was kept: open the vault with the new password before deleting it";

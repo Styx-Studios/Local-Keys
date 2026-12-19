@@ -5933,6 +5933,30 @@ fn a_late_password_change_with_a_stuck_backup_still_warns() {
     assert!(shows_old_password_warning(&harness), "the lock screen warns");
 }
 
+/// The app starts again (a fresh state) with a password change's clean-up still pending beside the vault: the
+/// lock screen warns before any unlock. The person deletes the mark by hand: the warning goes at the next check.
+#[test]
+fn a_pending_clean_up_found_on_disk_warns_before_any_unlock() {
+    let dir = scratch("rekey-restart");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    let path = dir.join("cofre.tkeys");
+    let old = crate::crypto::create_vault_with("qa", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("old vault").0;
+    let new = crate::crypto::create_vault_with("senha-nova", crate::vault::EMPTY_VAULT.as_bytes(), CHEAP_KDF).expect("new vault").0;
+    std::fs::write(&path, &new).expect("vault rewritten");
+    std::fs::write(localkeys_core::vault_file::backup_path(&path), &old).expect("old backup");
+    let mark = localkeys_core::rekey::marker_path(&path);
+    std::fs::write(&mark, crate::crypto::read_salt(&new).expect("salt")).expect("mark");
+    let mut app = app("rekey-restart", Prefs::new("en", ThemeMode::Dark));
+    app.path = path.display().to_string();
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    assert!(shows_old_password_warning(&harness), "the lock screen warns from what is on disk");
+    std::fs::remove_file(&mark).expect("the person deletes the mark");
+    harness.state_mut().lock();
+    harness.run_steps(2);
+    assert!(!shows_old_password_warning(&harness), "the next check finds nothing pending");
+}
+
 /// "Lock without saving" while the change is still being written, then unlock: the result arrives during the
 /// unlock and its warning is not wiped by the unlock.
 #[test]

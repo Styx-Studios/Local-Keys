@@ -150,6 +150,7 @@ mod tests {
             crate::save::DISK_WAY_OUT_BUSY,
             crate::save::REKEY_PENDING,
             crate::save::REKEY_UNVERIFIED,
+            crate::save::REKEY_PENDING_ON_DISK,
         ];
         let mut missing = Vec::new();
         for code in ["pt-br", "es"] {
