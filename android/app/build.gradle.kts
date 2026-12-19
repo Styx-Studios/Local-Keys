@@ -109,8 +109,8 @@ android {
         applicationId = "com.localkeys.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = 28
-        versionName = "0.17.10"
+        versionCode = 29
+        versionName = "0.17.11"
 
         vectorDrawables { useSupportLibrary = true }
         // Smoke test no emulador (CI): abrir o app de verdade e ver a UI subir.
