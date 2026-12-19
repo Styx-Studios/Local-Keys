@@ -5671,7 +5671,7 @@ fn locking_drops_the_queued_special_writes() {
     harness.state_mut().toggle_favorite(&a);
     run_until_held(&mut harness);
     let copia = dir.join("copia.tkeys");
-    let write = crate::save::Write { body: crate::save::Body::Sealed(b"x".to_vec()), targets: vec![copia.clone()], verify: false, guard: None };
+    let write = crate::save::Write { body: crate::save::Body::Rekeyed(b"x".to_vec()), targets: vec![copia.clone()], verify: false, guard: None };
     harness.state_mut().enqueue_special(write, crate::WriteWait::Carry { destino: copia.clone(), version: 1 });
     harness.state_mut().lock();
     assert!(harness.state().write_queue.is_empty(), "nenhuma ordem especial sobra na fila");
@@ -5720,7 +5720,7 @@ fn a_late_rekey_result_still_invalidates_the_quick_unlock_key() {
     harness.run_steps(2);
     let hold = harness.state().writer.hold_next(1);
     let write =
-        crate::save::Write { body: crate::save::Body::Sealed(b"x".to_vec()), targets: vec![PathBuf::from(&path)], verify: false, guard: None };
+        crate::save::Write { body: crate::save::Body::Rekeyed(b"x".to_vec()), targets: vec![PathBuf::from(&path)], verify: false, guard: None };
     harness.state_mut().enqueue_special(write, crate::WriteWait::Rekey);
     run_until_held(&mut harness);
     harness.state_mut().lock();
@@ -5773,6 +5773,35 @@ fn a_master_password_change_leaves_no_file_that_opens_with_the_old_password() {
     assert!(harness.state().err.is_none(), "no error: {:?}", harness.state().err);
     assert_eq!(files_opening_with(&dir, "qa"), Vec::<String>::new(), "a file beside the vault still opens with the old password");
     assert_eq!(files_opening_with(&dir, "senha-nova"), ["cofre.tkeys", "cofre.tkeys.bak"]);
+}
+
+/// The old backup can be neither replaced nor deleted (a folder with a file in it sits at its path): the change
+/// still completes and locks, and the window says a file under the old password is still there.
+#[test]
+fn a_master_password_change_says_when_the_old_backup_could_not_be_removed() {
+    let mut app = unlocked("rekey-stuck-backup", Prefs::new("en", ThemeMode::Dark));
+    let dir = scratch("rekey-stuck-backup");
+    std::fs::create_dir_all(&dir).expect("pasta do teste");
+    app.path = dir.join("cofre.tkeys").display().to_string();
+    persist_now(&mut app);
+    let path = PathBuf::from(&app.path);
+    let backup = localkeys_core::vault_file::backup_path(&path);
+    std::fs::create_dir(&backup).expect("folder in the way");
+    std::fs::write(backup.join("inside"), b"keeps the folder").expect("fill folder");
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    harness.state_mut().write_wait = Some(crate::WriteWait::Rekey);
+    let plaintext = crate::crypto::decrypt_vault("qa", &std::fs::read(&path).expect("vault")).expect("opens with the old password");
+    let params = crate::crypto::KdfParams { m_cost: 8, t_cost: 1, p_cost: 1 };
+    let file = crate::crypto::create_vault_with("senha-nova", &plaintext, params).expect("re-encrypt").0;
+    let ctx = harness.ctx.clone();
+    let renewed = crate::jobs::Renewed { path: path.display().to_string(), file };
+    harness.state_mut().apply_job(crate::jobs::JobResult::MasterChanged(Ok(renewed)), &ctx);
+    wait_writes_in(&mut harness);
+    assert!(harness.state().locked(), "the change completed");
+    let err = harness.state().err.clone().unwrap_or_default();
+    assert!(err.starts_with(crate::save::STALE_BACKUP), "the window says the old backup is still there: {err:?}");
+    assert!(crate::crypto::decrypt_vault("senha-nova", &std::fs::read(&path).expect("vault")).is_ok());
 }
 
 /// Sem caminho do cofre não há onde gravar: a edição é recusada com erro claro em vez de marcar o cofre como

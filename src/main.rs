@@ -2134,7 +2134,7 @@ impl KeysApp {
                 Ok(()) => self.inflight_write = Some(tag),
                 Err(error) => {
                     // Sem thread não há gravação: o erro vai para a tela como uma falha do save.
-                    self.on_write_done(save::Done { tag, result: Err(save::WriteError::Failed(error)), known: None, base: None });
+                    self.on_write_done(save::Done { tag, result: Err(save::WriteError::Failed(error)), known: None, base: None, stale_backup: None });
                     return;
                 }
             }
@@ -2228,6 +2228,11 @@ impl KeysApp {
                             self.err = None;
                             let msg = tr("master password changed").to_string();
                             self.notice(msg);
+                        }
+                        // The old-password backup could be neither replaced nor deleted: the person must know,
+                        // whichever session is open now.
+                        if let Some(reason) = done.stale_backup {
+                            self.err = Some(format!("{}: {reason}", tr(save::STALE_BACKUP)));
                         }
                     }
                     Err(error) => {
@@ -3562,7 +3567,7 @@ impl KeysApp {
                 let Renewed { path, file } = renewed;
                 // A gravação do arquivo recifrado vai para a thread do save (cofre grande) e o `lock()` espera
                 // o resultado: só tranca quando o arquivo novo está no disco.
-                let write = save::Write { body: save::Body::Sealed(file), targets: vec![PathBuf::from(path)], verify: false, guard: None };
+                let write = save::Write { body: save::Body::Rekeyed(file), targets: vec![PathBuf::from(path)], verify: false, guard: None };
                 self.enqueue_special(write, WriteWait::Rekey);
             }
             JobResult::MasterChanged(Err(e)) => {

@@ -45,8 +45,9 @@ pub enum Tag {
 pub enum Body {
     /// Retrato do cofre: serializa e sela na thread com a cópia da chave (que morre depois do selo).
     Vault { raw: serde_json::Value, key: SaveKey },
-    /// Bytes já selados por quem pediu (a troca de senha recifra no job e devolve o arquivo).
-    Sealed(Vec<u8>),
+    /// The vault already sealed under a NEW master password (the change re-encrypts it in its job). Its file is
+    /// saved with [`vault_file::save_rekeyed`]: the `.bak` becomes a copy of it, never the old-password file.
+    Rekeyed(Vec<u8>),
 }
 
 /// Uma gravação: o conteúdo e os destinos, na ordem.
@@ -108,6 +109,10 @@ pub const DISK_WAY_OUT: &str = "your changes are still here: use “Save a copy 
 /// sync the two.
 pub const DISK_WAY_OUT_BUSY: &str = "your changes are still here: wait for the other copy to finish writing and press Save again, or use “Save a copy to a synced folder…” and then “Sync with another copy…” with the file on disk";
 
+/// What the window says when a master-password change wrote the vault but the old `.bak` beside it could be
+/// neither replaced nor deleted (the reason follows).
+pub const STALE_BACKUP: &str = "the master password was changed, but the backup beside the vault still opens with the old password and could not be replaced or deleted; delete it yourself";
+
 /// O resultado de uma gravação: o tamanho do arquivo (o último, quando a ordem grava mais de um).
 pub struct Done {
     pub tag: Tag,
@@ -118,6 +123,9 @@ pub struct Done {
     /// The fingerprint of the vault written ([`Body::Vault`] only): the base of the next join with a version
     /// changed on disk.
     pub base: Option<Base>,
+    /// A master-password change ([`Body::Rekeyed`]) that wrote the vault but could neither replace nor delete
+    /// the old-password `.bak`: why. The window must say that file still opens with the old password.
+    pub stale_backup: Option<String>,
 }
 
 struct InFlight {
@@ -141,11 +149,11 @@ impl Writer {
         let (tx, rx) = std::sync::mpsc::channel();
         let gate = self.gate.clone();
         let spawned = std::thread::Builder::new().name("keys-save".into()).spawn(move || {
-            let (result, known, base) = match run(write, &gate) {
-                Ok((size, known, base)) => (Ok(size), Some(known), base),
-                Err(error) => (Err(error), None, None),
+            let done = match run(write, &gate) {
+                Ok(ran) => Done { tag, result: Ok(ran.size), known: Some(ran.known), base: ran.base, stale_backup: ran.stale_backup },
+                Err(error) => Done { tag, result: Err(error), known: None, base: None, stale_backup: None },
             };
-            let _ = tx.send(Done { tag, result, known, base });
+            let _ = tx.send(done);
             ctx.request_repaint();
         });
         spawned.map_err(|error| format!("não deu para subir a thread da gravação: {error}"))?;
@@ -166,7 +174,13 @@ impl Writer {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 let tag = inflight.tag;
                 self.inflight = None;
-                Some(Done { tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None, base: None })
+                Some(Done {
+                    tag,
+                    result: Err(WriteError::Failed("a gravação terminou sem resultado".into())),
+                    known: None,
+                    base: None,
+                    stale_backup: None,
+                })
             }
         }
     }
@@ -178,11 +192,13 @@ impl Writer {
         let inflight = self.inflight.take()?;
         match inflight.rx.recv() {
             Ok(done) => Some(done),
-            Err(_) => {
-                Some(Done {
-                    tag: inflight.tag, result: Err(WriteError::Failed("a gravação terminou sem resultado".into())), known: None, base: None
-                })
-            }
+            Err(_) => Some(Done {
+                tag: inflight.tag,
+                result: Err(WriteError::Failed("a gravação terminou sem resultado".into())),
+                known: None,
+                base: None,
+                stale_backup: None,
+            }),
         }
     }
 
@@ -212,10 +228,22 @@ impl Default for Writer {
     }
 }
 
-fn run(write: Write, gate: &Gate) -> Result<(u64, Known, Option<Base>), WriteError> {
+/// What a write that succeeded leaves for the interface thread.
+struct Ran {
+    size: u64,
+    known: Known,
+    base: Option<Base>,
+    stale_backup: Option<String>,
+}
+
+fn run(write: Write, gate: &Gate) -> Result<Ran, WriteError> {
     let mut base = None;
+    let mut rekey = false;
     let sealed = match write.body {
-        Body::Sealed(file) => file,
+        Body::Rekeyed(file) => {
+            rekey = true;
+            file
+        }
         Body::Vault { mut raw, key } => {
             // The digest of exactly what is written goes into the root: a faithful desktop write.
             base = Some(localkeys_core::disk_merge::seal_digest(&mut raw));
@@ -229,14 +257,29 @@ fn run(write: Write, gate: &Gate) -> Result<(u64, Known, Option<Base>), WriteErr
     };
     gate.checkpoint();
     let mut size = 0;
+    let mut stale_backup: Option<String> = None;
     for target in &write.targets {
-        match &write.guard {
-            Some(guard) if &guard.path == target => match vault_file::save_vault(target, &sealed, guard.expect.as_ref()) {
+        let guarded = write.guard.as_ref().filter(|guard| &guard.path == target);
+        match guarded {
+            // A new master password: no file under the old one may stay beside the vault, guarded or not.
+            _ if rekey => match vault_file::save_rekeyed(target, &sealed, guarded.and_then(|guard| guard.expect.as_ref())) {
+                Ok(rekeyed) => {
+                    if let vault_file::RekeyBackup::Stale(reason) = rekeyed.backup {
+                        stale_backup = Some(match stale_backup.take() {
+                            Some(earlier) => format!("{earlier}; {reason}"),
+                            None => reason,
+                        });
+                    }
+                }
+                Err(SaveError::ChangedOnDisk) => return Err(WriteError::ChangedOnDisk),
+                Err(SaveError::Io(message)) => return Err(WriteError::Failed(message)),
+            },
+            Some(guard) => match vault_file::save_vault(target, &sealed, guard.expect.as_ref()) {
                 Ok(_) => {}
                 Err(SaveError::ChangedOnDisk) => return Err(WriteError::ChangedOnDisk),
                 Err(SaveError::Io(message)) => return Err(WriteError::Failed(message)),
             },
-            _ => vault::atomic_write(target, &sealed).map_err(WriteError::Failed)?,
+            None => vault::atomic_write(target, &sealed).map_err(WriteError::Failed)?,
         }
         if write.verify {
             let written = std::fs::read(target).map_err(|error| WriteError::Failed(format!("falha ao ler '{}': {error}", target.display())))?;
@@ -246,7 +289,7 @@ fn run(write: Write, gate: &Gate) -> Result<(u64, Known, Option<Base>), WriteErr
         }
         size = sealed.len() as u64;
     }
-    Ok((size, Known::of(&sealed), base))
+    Ok(Ran { size, known: Known::of(&sealed), base, stale_backup })
 }
 
 /// O portão do teste (e um no-op em produção): a gravação para antes do `atomic_write` enquanto o teste

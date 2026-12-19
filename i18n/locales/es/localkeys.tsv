@@ -315,6 +315,7 @@ filter	All	Todos
 	Item list	Lista de elementos
 	the master password was not changed: the vault could not be saved	la contraseña maestra no se cambió: no se pudo guardar la bóveda
 	the master password is being changed; try again in a moment	se está cambiando la contraseña maestra; inténtalo de nuevo en un momento
+	the master password was changed, but the backup beside the vault still opens with the old password and could not be replaced or deleted; delete it yourself	la contraseña maestra se cambió, pero la copia de seguridad junto a la bóveda todavía se abre con la contraseña anterior y no se pudo reemplazar ni borrar; bórrala tú mismo
 	Unsaved changes	Cambios sin guardar
 	Saving…	Guardando…
 	Quit without saving	Salir sin guardar

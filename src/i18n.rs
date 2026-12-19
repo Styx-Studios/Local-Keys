@@ -148,6 +148,7 @@ mod tests {
             crate::save::DISK_NOT_MERGED,
             crate::save::DISK_WAY_OUT,
             crate::save::DISK_WAY_OUT_BUSY,
+            crate::save::STALE_BACKUP,
         ];
         let mut missing = Vec::new();
         for code in ["pt-br", "es"] {

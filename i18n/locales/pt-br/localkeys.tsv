@@ -315,6 +315,7 @@ filter	All	Todos
 	Item list	Lista de itens
 	the master password was not changed: the vault could not be saved	a senha-mestra não foi trocada: não deu para salvar o cofre
 	the master password is being changed; try again in a moment	a senha-mestra está sendo trocada; tente de novo em um instante
+	the master password was changed, but the backup beside the vault still opens with the old password and could not be replaced or deleted; delete it yourself	a senha-mestra foi trocada, mas a cópia de segurança ao lado do cofre ainda abre com a senha antiga e não pôde ser substituída nem apagada; apague-a você mesmo
 	Unsaved changes	Alterações não salvas
 	Saving…	Salvando…
 	Quit without saving	Sair sem salvar
