@@ -57,14 +57,16 @@ pub struct Write {
     pub targets: Vec<PathBuf>,
     /// Confere cada arquivo gravado lendo de volta e comparando byte a byte (o "a cópia abre" da sincronização).
     pub verify: bool,
-    /// The open vault's file among the targets, with what this session last read or wrote there. That
-    /// target is saved with [`vault_file::save_vault`]: refused if another program changed it, and its
-    /// previous (verified) state kept as `.bak`. Filled by the app when the write leaves the queue, so it
-    /// is always the latest fingerprint, never the one of when the write was queued.
+    /// The open vault's file among the targets, with what this session last read or wrote there: that target is
+    /// refused if another program changed it. A [`Body::Vault`] goes through [`vault_file::save_vault`], which
+    /// keeps the previous (verified) state as `.bak`; a [`Body::Rekeyed`] goes through [`rekey::save_rekeyed`]
+    /// whether guarded or not, which makes the `.bak` a copy of the new vault. Filled by the app when the write
+    /// leaves the queue, so it is always the latest fingerprint, never the one of when the write was queued.
     pub guard: Option<Guard>,
 }
 
-/// The open vault's file and what is known to be in it (`None`: nothing, so no check and no `.bak`).
+/// The open vault's file and what is known to be in it. `None`: nothing, so no check; an ordinary save then
+/// makes no `.bak`, while a master-password change still rewrites or deletes it.
 #[derive(Clone, Debug)]
 pub struct Guard {
     pub path: PathBuf,

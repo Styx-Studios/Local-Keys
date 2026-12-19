@@ -2152,8 +2152,9 @@ impl KeysApp {
     }
 
     /// The open vault's file and what is known to be in it, for a write leaving the queue now. Only a write
-    /// of THIS session is guarded: one left over from a vault already locked goes out as a plain atomic write
-    /// (its session's knowledge of the file is gone; it makes no `.bak` and checks nothing).
+    /// of THIS session is guarded: one left over from a vault already locked checks nothing (its session's
+    /// knowledge of the file is gone). A left-over snapshot goes out as a plain atomic write and makes no `.bak`;
+    /// a left-over master-password change still makes the `.bak` a copy of the new vault (`rekey::save_rekeyed`).
     fn guard_for(&self, tag: save::Tag) -> Option<save::Guard> {
         let epoch = match tag {
             save::Tag::Snapshot { epoch, .. } | save::Tag::Special { epoch } | save::Tag::Rekey { epoch } => epoch,
