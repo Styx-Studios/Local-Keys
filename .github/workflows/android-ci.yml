@@ -20,13 +20,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Rust + cargo-ndk: o Gradle compila o núcleo (crates/ffi) para cada ABI antes do APK.
       - uses: ./.github/actions/android-native
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -34,7 +34,7 @@ jobs:
       # Caches the Gradle user home (dependencies and wrapper, never build/ outputs): read and write on
       # main, read-only on other branches and PRs (the action's default).
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # Os testes primeiro: se a cripto/TOTP/model quebrou, não interessa se o APK sai.
       # Os testes JVM validam o port contra o fixture .tkeys gerado no desktop.
@@ -55,7 +55,7 @@ jobs:
         run: ./gradlew assembleRelease assembleDebugAndroidTest --console=plain
 
       - name: Upload APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: app-debug
           path: android/app/build/outputs/apk/debug/*.apk
@@ -71,13 +71,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Rust + cargo-ndk: o Gradle compila o núcleo (crates/ffi) para cada ABI antes do APK.
       - uses: ./.github/actions/android-native
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -85,7 +85,7 @@ jobs:
       # Read-only: what this job would save lacks the release dependencies (the action drops the files a
       # job did not use), and as the newest entry it would be the one the release workflow restores.
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: true
 
