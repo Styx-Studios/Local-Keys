@@ -1271,6 +1271,7 @@ dependencies = [
  "eframe",
  "egui",
  "futures-lite",
+ "log",
  "zbus",
 ]
 

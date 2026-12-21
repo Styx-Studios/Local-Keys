@@ -129,7 +129,8 @@ fn main() -> eframe::Result<()> {
             .with_icon(load_window_icon()),
         ..Default::default()
     };
-    // Before the window exists: on Windows, DirectX 12 alone (see `craft_platform::graphics`).
+    // Before the window exists: on Windows, never Vulkan, and OpenGL only where DirectX 12 has no
+    // usable GPU (see `craft_platform::graphics`).
     craft_platform::graphics::configure(&mut options);
     eframe::run_native(
         APP_ID,
