@@ -108,9 +108,12 @@ password, the vault cannot be recovered; that is the point.
 
 ## Download
 
-Windows 10/11 (x64): `.msi` installer or portable `.zip`. Linux (x86_64): `.AppImage`, `.tar.gz`,
+Windows: `.msi` installer or portable `.zip`. Linux (x86_64): `.AppImage`, `.tar.gz`,
 `.deb`, `.rpm` or Arch package. Android: `.apk`. All in
 [Releases](https://github.com/Styx-Studios/Local-Keys/releases). macOS is not published.
+
+On Windows it needs Windows 10 version 1709 or later, 64-bit; without DirectX 12 and without OpenGL 3.3 the
+window is drawn by the CPU.
 
 Each release has a `SHA256SUMS.txt` with the SHA-256 of every file. To check a download, compare
 its hash with the file's line there (`sha256sum <file>` on Linux, `Get-FileHash <file>` in

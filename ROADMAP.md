@@ -17,7 +17,13 @@ list what changed in each version.
 
 - **A vault changed on disk is noticed only at the next save** on the desktop: until you change something,
   the window keeps showing the version it opened (the save then merges the two).
-- **Desktop update check** runs at every start with no setting to turn it off (Android's is opt-in).
+- **What closing the desktop app still loses:**
+  - An update waits for open forms, dialogs, jobs and saves, and for a copied password to be cleared.
+  - Exit (tray or command palette) saves the vault first, and keeps the app open if that fails. It doesn't ask about
+    an open form: what was typed in it is lost. A password copied in the last 30 seconds stays in the clipboard.
+  - When Windows signs out or shuts down, the app waits up to about 4 seconds for the vault's last changes. An open
+    form is lost, and so is a job that had not finished (an export, a change of the master password not written yet).
+    A save that needs longer is lost too, and the vault on disk is then the previous one.
 - **Error messages from the core** (wrong password, unreadable file) are still in Portuguese inside the
   code instead of going through the translation catalog.
 - **"Delete"** on the desktop actually moves the entry to the trash; the label should say so, as

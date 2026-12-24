@@ -70,6 +70,25 @@ changing anything:** the rules below are the summary, not the whole.
 - `src/` — the app (`src/pickers.rs`: async native picker via rfd + pollster,
   XDG portal on Linux; also `src/i18n.rs`, `src/prefs.rs`, `src/theme.rs`, `src/shell.rs` and
   `i18n/locales/<code>/*.tsv`)
+- `src/main.rs`, start: the first statement of `main` is `let opengl = craft_platform::graphics::answer_opengl_probe();`,
+  and nothing goes before it: to try the OpenGL driver, the app starts a copy of itself, and that copy runs whatever
+  comes first (the single-instance lock would call the window of the open app).
+  `main_answers_the_opengl_probe_first` refuses anything else there, and `tests/opengl_probe_copy.rs` (Windows) runs
+  the program as that copy, always with the instance lock of a temporary profile taken: with a broken guard the
+  program would open its window, so no test runs it in any other way (`single_instance` is tested as a function). The
+  window opens through `craft_platform::graphics::Launch` (`launch()`), never `eframe::run_native`: backends, second
+  start, translated message when nothing opens, and `graphics.log` in the settings folder. The interface language is
+  set there, before the window exists
+- `src/closing.rs` — closing over unsaved work. The updater closes the app without asking, so it is drawn with
+  `show_if`, through `update_step`, and waits while `holds_open_work`: a change of the vault not on disk; a job, a file
+  still being written, a native file dialog, a copied password not cleared from the clipboard yet; an open item form
+  and what is typed or generated in the other dialogs and on the lock screen. A new form, dialog or job that a close
+  would lose goes in that function, with its line in `src/ui_tests/closing.rs`; whatever goes there must end by itself
+  or by the person's hand, or no update ever installs. `on_session_end` (Windows signing out or shutting down) waits
+  for the vault's last changes, up to 2 s in each of its two phases; it writes no form draft, opens no dialog and must
+  not panic (release builds abort). What each close still loses is in `ROADMAP.md`, Known gaps
+- `config.json` and `state.json` are written with `prefs::write_replacing` (the vault's `atomic_write`: temporary file
+  and rename), never in place
 - `docs/sync-merge.md` — the rules for merging two copies of the vault ("Sync with another copy") and for merging a
   different vault into the open one ("Merge another vault"), the same on Android and desktop; the shared cases (plain JSON)
   live in `testdata/sync-merge/` and both sides run them.
