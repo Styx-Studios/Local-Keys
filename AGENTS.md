@@ -81,19 +81,23 @@ changing anything:** the rules below are the summary, not the whole.
   set there, before the window exists
 - `src/closing.rs` — closing over unsaved work. The updater closes the app without asking, so it is drawn with
   `show_if`, through `update_step`, and waits while `holds_open_work`: a change of the vault not on disk; a job, a file
-  still being written, a native file dialog, a copied password not cleared from the clipboard yet; an open item form
-  and what is typed or generated in the other dialogs and on the lock screen. A new form, dialog or job that a close
-  would lose goes in that function, with its line in `src/ui_tests/closing.rs`; whatever goes there must end by itself
-  or by the person's hand, or no update ever installs. `on_session_end` (Windows signing out or shutting down) waits
-  for the vault's last changes, up to 2 s in each of its two phases; it writes no form draft, opens no dialog and must
-  not panic (release builds abort). What each close still loses is in `ROADMAP.md`, Known gaps
+  still being written, a native file dialog; an open item form and what is typed or generated in the other dialogs and
+  for a new vault on the lock screen (not the password that unlocks: forgotten there it would hold the update for days).
+  A new form, dialog or job that a close would lose goes in that function, with its line in `src/ui_tests/closing.rs`;
+  whatever goes there must end by itself or by the person's hand, or no update ever installs. `on_session_end` (Windows
+  signing out or shutting down) saves the vault's last changes, waiting for the save thread up to 2 s in each of its two
+  phases; it writes no form draft, opens no dialog and must not panic (release builds abort). Whatever closes the app
+  calls `System::clear_copied_secret`: a copied password is cleared by a thread that ends with the process. The X hides
+  the window only when the tray started (`the_x_hides`); without one it is Exit. What each close still loses is in
+  `ROADMAP.md`, Known gaps
 - `src/system.rs` — tests never touch the system clipboard, the credential store, the browser, a native file dialog, the
   network or the person's settings folder. The app reaches the first four only through `System` (one per app) and
   `show_dialog`: `system/real.rs`, which is not compiled in the tests, or `system/double.rs`, the same functions kept in
   the memory of each app, where a test reads what was copied (`app.system.clipboard()`). `src/ui_tests/system.rs` fails
-  when anything else in `src/` reaches the system
-- `config.json` and `state.json` are written with `prefs::write_replacing` (the vault's `atomic_write`: temporary file
-  and rename), never in place
+  when anything else in `src/` reaches the system. Temporary folders come from `src/scratch.rs`, which removes them
+  when the test ends
+- `config.json`, `state.json`, a saved attachment and an export are written with the vault's `atomic_write` (temporary
+  file and rename), never in place
 - `docs/sync-merge.md` — the rules for merging two copies of the vault ("Sync with another copy") and for merging a
   different vault into the open one ("Merge another vault"), the same on Android and desktop; the shared cases (plain JSON)
   live in `testdata/sync-merge/` and both sides run them.

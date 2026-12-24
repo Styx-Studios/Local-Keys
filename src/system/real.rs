@@ -2,16 +2,16 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use zeroize::Zeroizing;
+
+use super::Copied;
 use crate::pickers::Ask;
 
 /// O serviço das chaves do desbloqueio rápido no cofre de credenciais do SO.
 #[cfg(windows)]
 const KEYRING_SERVICE: &str = "LocalKeys";
-
-/// Shared with every copy until its 30 seconds are over: more than one owner means that a password is still to be
-/// cleared, which only this process does.
-type Clearing = Arc<()>;
 
 /// The app's settings folder (`config.json`, `state.json`, the instance lock).
 pub fn settings_folder() -> PathBuf {
@@ -27,10 +27,13 @@ pub async fn show_dialog(ask: Ask) -> Vec<PathBuf> {
     }
 }
 
+/// How long a copied password stays in the clipboard.
+const CLEAR_AFTER: Duration = Duration::from_secs(30);
+
 /// The clipboard, the credential store and the browser, for one app.
 #[derive(Default)]
 pub struct System {
-    clearing: Clearing,
+    copied: Arc<Copied>,
 }
 
 impl System {
@@ -41,12 +44,25 @@ impl System {
 
     /// Copia um segredo sem vazar em histórico/nuvem, e o limpa em 30 s se ainda for ele que está lá.
     pub fn copy_secret(&self, text: String) -> Result<(), String> {
-        clipboard::copy_secret(text, &self.clearing)
+        let text = Zeroizing::new(text);
+        clipboard::set_secret(&text)?;
+        let which = self.copied.put(text);
+        let copied = self.copied.clone();
+        let clearing = std::thread::Builder::new().name("keys-clipboard".into()).spawn(move || {
+            std::thread::sleep(CLEAR_AFTER);
+            copied.forget(Some(which), clipboard::clear_if_it_holds);
+        });
+        clearing.map(|_| ()).map_err(|error| {
+            // Nobody would clear it later.
+            self.clear_copied_secret();
+            error.to_string()
+        })
     }
 
-    /// A password copied from here is still in the clipboard, and only this process clears it.
-    pub fn clearing_clipboard(&self) -> bool {
-        Arc::strong_count(&self.clearing) > 1
+    /// Clears the clipboard now if it still holds the last copied password: only this process does it, so whatever
+    /// closes the app calls this. Quick, and nothing when there is no password to clear.
+    pub fn clear_copied_secret(&self) {
+        self.copied.forget(None, clipboard::clear_if_it_holds);
     }
 
     /// The image in the clipboard. `None` also when its size doesn't match its bytes: that is no image.
@@ -115,76 +131,69 @@ impl System {
 
 // Copiar segredo sem vazar em histórico/nuvem.
 //
-// Windows: escreve marcando os formatos de exclusão (KeePass/1Password-style) e limpa após 30 s, só se o conteúdo
-// ainda for o nosso. É o que impede a senha de cair no Win+V e no histórico do lab-clip/LocalClip.
+// Windows: escreve marcando os formatos de exclusão (KeePass/1Password-style). É o que impede a senha de cair no Win+V
+// e no histórico do lab-clip/LocalClip.
 //
-// Fora do Windows: arboard + a mesma limpeza de 30 s (sem os formatos, que são convenção do Windows).
+// Fora do Windows: arboard, sem os formatos, que são convenção do Windows.
 
 #[cfg(windows)]
 mod clipboard {
     //! Clipboard no Windows com **exclusão do histórico (Win+V) e da nuvem**.
     use std::time::Duration;
 
-    use clipboard_win::{Clipboard, empty, get_clipboard_string, raw, register_format, with_clipboard};
+    use clipboard_win::{Clipboard, raw, register_format};
+    use zeroize::Zeroizing;
 
     /// Formatos que instruem o Windows a não guardar/sincronizar o conteúdo.
     const EXCLUSION_FORMATS: [&str; 3] =
         ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"];
 
-    const CLEAR_AFTER: Duration = Duration::from_secs(30);
-
-    pub fn copy_secret(text: String, clearing: &super::Clearing) -> Result<(), String> {
-        {
-            // Abre a área de transferência (RAII: fecha ao sair do bloco).
-            let _clip = Clipboard::new_attempts(10).map_err(|e| format!("abrir clipboard: {e}"))?;
-            // set_string limpa e grava o texto (CF_UNICODETEXT).
-            raw::set_string(&text).map_err(|e| format!("gravar clipboard: {e}"))?;
-            // Adiciona os formatos de exclusão SEM limpar o texto.
-            for name in EXCLUSION_FORMATS {
-                if let Some(fmt) = register_format(name) {
-                    let _ = raw::set_without_clear(fmt.get(), &[0u8; 4]);
-                }
+    pub fn set_secret(text: &str) -> Result<(), String> {
+        // Abre a área de transferência (RAII: fecha ao sair da função).
+        let _clip = Clipboard::new_attempts(10).map_err(|e| format!("abrir clipboard: {e}"))?;
+        // set_string limpa e grava o texto (CF_UNICODETEXT).
+        raw::set_string(text).map_err(|e| format!("gravar clipboard: {e}"))?;
+        // Adiciona os formatos de exclusão SEM limpar o texto.
+        for name in EXCLUSION_FORMATS {
+            if let Some(fmt) = register_format(name) {
+                let _ = raw::set_without_clear(fmt.get(), &[0u8; 4]);
             }
         }
-
-        // Limpa em 30 s, mas só se a área de transferência ainda contiver o segredo
-        // (para não apagar algo que o usuário copiou depois).
-        let clearing = clearing.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(CLEAR_AFTER);
-            if let Ok(current) = get_clipboard_string()
-                && current == text
-            {
-                let _ = with_clipboard(|| {
-                    let _ = empty();
-                });
-            }
-            drop(clearing);
-        });
         Ok(())
+    }
+
+    /// Só limpa se a área de transferência ainda contiver o segredo (para não apagar algo que o usuário copiou depois).
+    /// Looked at and cleared with the clipboard open once: nothing is copied in between. Another program may have it
+    /// open for a moment, so this tries for about 100 ms; an app that is closing waits for no more than that.
+    pub fn clear_if_it_holds(text: &str) {
+        for _ in 0..10 {
+            if let Ok(_clip) = Clipboard::new_attempts(10) {
+                let mut current = Zeroizing::new(Vec::new());
+                // An error: what is there is no text, so not the password.
+                if raw::get_string(&mut current).is_ok() && current.as_slice() == text.as_bytes() {
+                    let _ = raw::empty();
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
 #[cfg(not(windows))]
 mod clipboard {
-    use std::time::Duration;
+    use zeroize::Zeroizing;
 
-    const CLEAR_AFTER: Duration = Duration::from_secs(30);
+    pub fn set_secret(text: &str) -> Result<(), String> {
+        arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| e.to_string())
+    }
 
-    pub fn copy_secret(text: String, clearing: &super::Clearing) -> Result<(), String> {
-        let mut c = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-        c.set_text(text.clone()).map_err(|e| e.to_string())?;
-        let clearing = clearing.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(CLEAR_AFTER);
-            if let Ok(mut c) = arboard::Clipboard::new() {
-                let ainda_nosso = c.get_text().map(|t| t == text).unwrap_or(false);
-                if ainda_nosso {
-                    let _ = c.set_text("");
-                }
-            }
-            drop(clearing);
-        });
-        Ok(())
+    /// Só limpa se a área de transferência ainda contiver o segredo (para não apagar algo que o usuário copiou depois).
+    pub fn clear_if_it_holds(text: &str) {
+        if let Ok(mut c) = arboard::Clipboard::new()
+            && c.get_text().map(Zeroizing::new).is_ok_and(|current| current.as_str() == text)
+        {
+            let _ = c.set_text("");
+        }
     }
 }

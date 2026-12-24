@@ -5,6 +5,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use zeroize::Zeroizing;
+
+use super::Copied;
+
 /// A folder of the test, in the place of the person's settings folder.
 pub fn settings_folder() -> PathBuf {
     crate::scratch::root().join("profile")
@@ -14,8 +18,9 @@ pub fn settings_folder() -> PathBuf {
 #[derive(Default)]
 struct State {
     clipboard: String,
-    /// The copied password that waits for its 30 seconds.
-    clearing: Option<String>,
+    /// The copied password that waits for its 30 seconds, kept as the app keeps it.
+    copied: Copied,
+    last_copy: u64,
     image: Option<image::RgbaImage>,
     keys: HashMap<String, String>,
     forgotten: Vec<String>,
@@ -34,13 +39,22 @@ impl System {
 
     pub fn copy_secret(&self, text: String) -> Result<(), String> {
         let mut state = self.0.borrow_mut();
-        state.clearing = Some(text.clone());
-        state.clipboard = text;
+        state.clipboard.clone_from(&text);
+        state.last_copy = state.copied.put(Zeroizing::new(text));
         Ok(())
     }
 
-    pub fn clearing_clipboard(&self) -> bool {
-        self.0.borrow().clearing.is_some()
+    pub fn clear_copied_secret(&self) {
+        self.forget(None);
+    }
+
+    fn forget(&self, which: Option<u64>) {
+        let State { copied, clipboard, .. } = &mut *self.0.borrow_mut();
+        copied.forget(which, |secret| {
+            if secret == clipboard.as_str() {
+                clipboard.clear();
+            }
+        });
     }
 
     pub fn clipboard_image(&self) -> Option<image::RgbaImage> {
@@ -72,12 +86,19 @@ impl System {
         self.0.borrow().clipboard.clone()
     }
 
-    /// The 30 seconds of the last copied password are over: it is cleared, unless something else was copied since.
-    pub fn let_the_copy_expire(&self) {
-        let mut state = self.0.borrow_mut();
-        if state.clearing.take().is_some_and(|secret| secret == state.clipboard) {
-            state.clipboard.clear();
-        }
+    /// Whether a copied password is still to be cleared.
+    pub fn clearing_clipboard(&self) -> bool {
+        self.0.borrow().copied.0.lock().is_ok_and(|last| last.secret.is_some())
+    }
+
+    /// Which password was the last one copied, for [`Self::let_the_copy_expire`].
+    pub fn last_copy(&self) -> u64 {
+        self.0.borrow().last_copy
+    }
+
+    /// The 30 seconds of the copy numbered `which` are over.
+    pub fn let_the_copy_expire(&self, which: u64) {
+        self.forget(Some(which));
     }
 
     pub fn put_image(&self, image: image::RgbaImage) {

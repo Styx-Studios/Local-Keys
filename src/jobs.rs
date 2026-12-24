@@ -348,18 +348,24 @@ fn read_attachment(item_id: String, source: &str) -> Result<AttachmentRead, JobE
     Ok(AttachmentRead { item_id, name, mime: mime_by_ext(source), size: bytes.len(), data_b64 })
 }
 
-/// Decodifica o base64 e grava — `fs::write` em pasta de rede também trava.
+/// Writes beside the target and renames over it, as the vault is written: a full disk or a process that ends halfway
+/// leaves the old file, and a write that fails leaves no copy of a secret behind.
+fn write_whole(target: &str, bytes: &[u8]) -> Result<(), JobError> {
+    vault::atomic_write(std::path::Path::new(target), bytes).map_err(|e| JobError::Msg(format!("falha ao gravar '{target}': {e}")))
+}
+
+/// Decodifica o base64 e grava — a escrita em pasta de rede também trava.
 fn save_attachment(target: String, data_b64: &str) -> Result<String, JobError> {
     use base64::Engine as _;
 
     let bytes = base64::engine::general_purpose::STANDARD.decode(data_b64).map_err(|_| JobError::Msg("anexo com base64 inválido".into()))?;
-    std::fs::write(&target, &bytes).map_err(|e| JobError::Msg(format!("falha ao gravar '{target}': {e}")))?;
+    write_whole(&target, &bytes)?;
     Ok(target)
 }
 
 /// Grava o texto do export (já pronto) no destino escolhido.
 fn write_export(target: String, text: &str) -> Result<String, JobError> {
-    std::fs::write(&target, text).map_err(|e| JobError::Msg(format!("falha ao gravar '{target}': {e}")))?;
+    write_whole(&target, text.as_bytes())?;
     Ok(target)
 }
 
@@ -472,7 +478,7 @@ mod tests {
     fn the_jobs_that_write_a_file_say_so() {
         let target = String::new;
         assert!(Job::SaveAttachment { target: target(), data_b64: String::new() }.writes_a_file());
-        assert!(Job::WriteExport { target: target(), text: String::new().into() }.writes_a_file());
+        assert!(Job::WriteExport { target: target(), text: String::new() }.writes_a_file());
         assert!(!Job::ReadAttachment { item_id: String::new(), source: target() }.writes_a_file());
     }
 

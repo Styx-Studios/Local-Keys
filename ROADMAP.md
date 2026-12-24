@@ -18,12 +18,16 @@ list what changed in each version.
 - **A vault changed on disk is noticed only at the next save** on the desktop: until you change something,
   the window keeps showing the version it opened (the save then merges the two).
 - **What closing the desktop app still loses:**
-  - An update waits for open forms, dialogs, jobs and saves, and for a copied password to be cleared.
+  - An update waits for open forms, dialogs, jobs and saves. A password typed to unlock the vault doesn't hold it.
   - Exit (tray or command palette) saves the vault first, and keeps the app open if that fails. It doesn't ask about
-    an open form: what was typed in it is lost. A password copied in the last 30 seconds stays in the clipboard.
-  - When Windows signs out or shuts down, the app waits up to about 4 seconds for the vault's last changes. An open
-    form is lost, and so is a job that had not finished (an export, a change of the master password not written yet).
-    A save that needs longer is lost too, and the vault on disk is then the previous one.
+    an open form: what was typed in it is lost.
+  - When Windows signs out or shuts down, the app waits for the vault's last changes to be written, up to 2 seconds each
+    of the two times Windows asks. That limit is for the writing. Copying the vault before it, and joining a version
+    that changed on disk, have none, and with a very large vault Windows may end the app first. A save cut short is
+    lost, and the vault on disk is then the previous one. An open form is lost, and so is a job that had not finished
+    (an export, a change of the master password not written yet).
+  - Each of these clears a copied password from the clipboard, if it is still there. A crash, or the app ended from the
+    Task Manager, doesn't.
 - **Error messages from the core** (wrong password, unreadable file) are still in Portuguese inside the
   code instead of going through the translation catalog.
 - **"Delete"** on the desktop actually moves the entry to the trash; the label should say so, as

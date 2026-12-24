@@ -24,10 +24,6 @@ impl KeysApp {
             Action::OpenUrl(url) => self.system.open_url(&url),
             Action::Close => self.quit.store(true, Ordering::Relaxed),
         }
-        // Nothing else wakes the window when a copied password is cleared, and an update may wait for that.
-        if self.updater.prompt_open() && self.system.clearing_clipboard() {
-            ctx.request_repaint_after(Duration::from_secs(1));
-        }
     }
 
     /// Whether closing the app now would lose something the person started or typed: an update waits for it.
@@ -45,10 +41,10 @@ impl KeysApp {
     }
 
     /// Something runs, or waits for an answer, outside the window: a job (import, attachment, export, merge, unlock),
-    /// a file still being written after the vault was locked, a native file dialog, a copied password that is still
-    /// to be cleared from the clipboard.
+    /// a file still being written after the vault was locked, a native file dialog. Not a copied password: whatever
+    /// closes the app clears it.
     fn is_working(&self) -> bool {
-        self.job_label.is_some() || Arc::strong_count(&self.file_jobs) > 1 || self.pickers.pending() || self.system.clearing_clipboard()
+        self.job_label.is_some() || Arc::strong_count(&self.file_jobs) > 1 || self.pickers.pending()
     }
 
     /// Text typed, or a result not used yet, in a form or dialog.
@@ -70,8 +66,9 @@ impl KeysApp {
             || self.merge_plan.is_some()
             || self.sync_open
             || (self.change_open && [&self.chg_old, &self.chg_new, &self.chg_confirm].into_iter().any(|text| !text.is_empty()))
-            // The lock screen: a password being typed, to unlock or for a new vault.
-            || [&self.master, &self.new_master, &self.new_confirm].into_iter().any(|text| !text.is_empty())
+            // The lock screen: the password of a new vault. Not the one that unlocks, which is quick to type again and,
+            // forgotten there, would hold the update for days.
+            || [&self.new_master, &self.new_confirm].into_iter().any(|text| !text.is_empty())
     }
 
     /// Windows is signing out or shutting down, and ends the process without closing the window. The vault's last
@@ -81,14 +78,22 @@ impl KeysApp {
     /// The save is the ordinary one, on its thread (the key is in memory: no key derivation), and it replaces the
     /// file whole, so running out of time leaves the previous vault. A form being filled in is not saved: half an
     /// edit must not take the place of a good entry.
+    ///
+    /// The copied password goes only when the end is certain: at `Query` the session may still go on.
     pub(crate) fn session_ending(&mut self, phase: eframe::SessionEndPhase) {
         match phase {
-            eframe::SessionEndPhase::Query | eframe::SessionEndPhase::Ending => self.save_within(SESSION_END_WAIT),
+            eframe::SessionEndPhase::Query => self.save_within(SESSION_END_WAIT),
+            eframe::SessionEndPhase::Ending => {
+                self.system.clear_copied_secret();
+                self.save_within(SESSION_END_WAIT);
+            }
             eframe::SessionEndPhase::Cancelled => {}
         }
     }
 
-    /// Sends what the vault still has to save, and waits for it no longer than `limit`. No panic is allowed here.
+    /// Sends what the vault still has to save and waits for it. `limit` is for the waiting, on the save thread's sealing
+    /// and writing. What this thread does itself has no limit: the copy of the vault a save starts from, and, when the
+    /// file changed on disk, reading that version and joining it. No panic is allowed here.
     pub(crate) fn save_within(&mut self, limit: Duration) {
         // "Quit without saving" was chosen.
         if self.force_quit {
@@ -107,5 +112,23 @@ impl KeysApp {
             self.inflight_write = None;
             self.on_write_done(done);
         }
+    }
+}
+
+/// Whether the X only hides the window. It takes a tray to bring the window back: without one the X closes the app, by
+/// the way of Exit.
+#[cfg(windows)]
+pub(crate) fn the_x_hides(has_tray: bool, quitting: bool) -> bool {
+    has_tray && !quitting
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn the_x_hides_only_where_a_tray_brings_the_window_back() {
+        assert!(super::the_x_hides(true, false));
+        assert!(!super::the_x_hides(true, true), "Exit closes the window");
+        assert!(!super::the_x_hides(false, false), "hidden with no way back");
+        assert!(!super::the_x_hides(false, true));
     }
 }

@@ -82,10 +82,15 @@ fn a_copy_stays_in_the_app_that_made_it() {
     assert_eq!((one.system.clipboard(), other.system.clipboard()), ("a".into(), String::new()));
     assert!(one.system.clearing_clipboard() && !other.system.clearing_clipboard());
     one.system.copy_text("b".into()).expect("a copy");
-    one.system.let_the_copy_expire();
+    one.system.let_the_copy_expire(one.system.last_copy());
     assert_eq!(one.system.clipboard(), "b", "what was copied since stays");
     one.system.copy_secret("c".into()).expect("a copy");
-    one.system.let_the_copy_expire();
+    let first = one.system.last_copy();
+    // The same password again: it has its own 30 seconds, which the end of the first ones doesn't cut short.
+    one.system.copy_secret("c".into()).expect("a copy");
+    one.system.let_the_copy_expire(first);
+    assert_eq!(one.system.clipboard(), "c");
+    one.system.let_the_copy_expire(one.system.last_copy());
     assert!(one.system.clipboard().is_empty() && !one.system.clearing_clipboard());
 }
 

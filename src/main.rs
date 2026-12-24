@@ -1115,7 +1115,7 @@ fn spawn_tray() -> (Option<craft_tray::Tray>, Arc<AtomicBool>) {
     let (tx, rx) = std::sync::mpsc::channel::<TrayCmd>();
     let quit = Arc::new(AtomicBool::new(false));
 
-    // Without a tray the app opens as usual (the X then closes it for real).
+    // Without a tray the app opens as usual, and the X closes it instead of hiding the window (`closing::the_x_hides`).
     let tray = craft_tray::spawn(
         craft_tray::Spec {
             id: "local-keys",
@@ -1414,9 +1414,9 @@ struct KeysApp {
     path_editing: bool,
     /// O `egui::Context` do último quadro: a gravação pedida fora do quadro (e o fechamento) avisa a UI por ele.
     app_ctx: egui::Context,
-    /// Viva enquanto o app viver: derruba a bandeja no drop.
+    /// Viva enquanto o app viver: derruba a bandeja no drop. `None` quando ela não subiu.
     #[cfg(windows)]
-    _tray: Option<craft_tray::Tray>,
+    tray: Option<craft_tray::Tray>,
     /// "Sair" da bandeja: o update responde com `ViewportCommand::Close`
     /// (o único caminho que encerra de verdade).
     quit: Arc<AtomicBool>,
@@ -1602,7 +1602,7 @@ impl KeysApp {
             path_editing: false,
             app_ctx: egui::Context::default(),
             #[cfg(windows)]
-            _tray: None,
+            tray: None,
             quit: Arc::new(AtomicBool::new(false)),
             settings_open: false,
             sync_plan: None,
@@ -1631,7 +1631,7 @@ impl KeysApp {
         #[cfg(windows)]
         {
             let (tray, quit) = spawn_tray();
-            app._tray = tray;
+            app.tray = tray;
             app.quit = quit;
         }
         app.path = initial_vault.or_else(last_path).unwrap_or_default();
@@ -4664,7 +4664,10 @@ impl KeysApp {
             }
             if !self.gen_result.is_empty() {
                 ui.add_space(10.0);
-                ui.add(line(&mut self.gen_result).desired_width(320.0).font(egui::TextStyle::Monospace));
+                // Named for screen readers, like the tab above that says what is generated.
+                let name = if self.gen_passphrase { tr("Passphrase") } else { tr("Password") };
+                let field = ui.add(line(&mut self.gen_result).desired_width(320.0).font(egui::TextStyle::Monospace));
+                ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(name));
                 ui.horizontal(|ui| {
                     if ghost(ui, tr("Copy")).clicked() && self.system.copy_secret(self.gen_result.clone()).is_ok() {
                         self.copied(tr("Generator"));
@@ -5658,29 +5661,27 @@ impl KeysApp {
         self.app_ctx = ctx.clone();
         #[cfg(test)]
         pintura::limpar(ctx);
-        // Fechar (X) minimiza pra bandeja — SÓ no Windows, onde há bandeja.
-        // (No Linux o X fecha de verdade.) Sem lock ao esconder: o cofre fica
-        // destrancado na memória (decisão do app — PC da própria pessoa).
+        // Fechar (X) esconde a janela na bandeja — SÓ no Windows, e só quando a bandeja subiu. Sem lock ao
+        // esconder: o cofre fica destrancado na memória (decisão do app — PC da própria pessoa).
         // IMPORTANTE: isto precisa rodar ANTES de qualquer processamento, senão
         // modais/jobs podem engolir o close_requested.
         #[cfg(windows)]
-        if ctx.input(|i| i.viewport().close_requested()) {
-            let quitting = self.quit.load(Ordering::Relaxed);
-            if !quitting {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                // Fechar esconde a janela: a seleção da lista não fica esperando na memória.
-                self.clear_selection();
-                winctl::hide();
-                return; // não processa o resto do frame
-            }
+        if ctx.input(|i| i.viewport().close_requested()) && closing::the_x_hides(self.tray.is_some(), self.quit.load(Ordering::Relaxed)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // Fechar esconde a janela: a seleção da lista não fica esperando na memória.
+            self.clear_selection();
+            winctl::hide();
+            return; // não processa o resto do frame
         }
 
-        // "Sair" da bandeja (ou o X, onde não há bandeja): encerra pelo caminho limpo, com a janela visível. Antes
+        // "Sair" da bandeja ou da paleta, a atualização, ou o X onde não há bandeja (Linux, ou o Windows quando ela não
+        // subiu): encerra pelo caminho limpo, com a janela visível. Antes
         // de fechar a gravação é feita AGORA: se o cofre continua sujo, o fechamento é cancelado e o aviso de não
         // salvo oferece "Quit without saving" — perder a edição é escolha explícita, não efeito colateral.
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if self.quit.load(Ordering::Relaxed) || close_requested {
             if self.force_quit || self.flush_saves() {
+                self.system.clear_copied_secret();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
@@ -5826,6 +5827,8 @@ impl Drop for KeysApp {
         if !self.force_quit {
             self.flush_saves();
         }
+        // The app ends some other way than the frame's: the thread that would clear a copied password goes with it.
+        self.system.clear_copied_secret();
     }
 }
 
