@@ -418,8 +418,7 @@ mod tests {
     }
 
     fn dir(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        std::env::temp_dir().join(format!("localkeys-save-{name}-{nanos}"))
+        crate::scratch::folder(name)
     }
 
     /// A thread grava o retrato selado; o resultado traz o tamanho do arquivo e a chave do pedido já morreu.

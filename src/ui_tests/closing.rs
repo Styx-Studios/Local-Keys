@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use craft_update::updater::{Action, Updater};
+use craft_update::updater::Action;
 use eframe::SessionEndPhase;
 
 use super::*;
@@ -77,7 +77,7 @@ fn an_update_that_waits_leaves_the_list_usable() {
     // As another window of the app would leave it: the window lock held, and the update scheduled.
     let other_window = craft_update::self_update::hold_window_lock(&paths).expect("the lock of the other window");
     std::fs::write(paths.cache.join("update-pending.txt"), "99999999999\n").expect("the update that waits");
-    app.updater = Updater::new(&craft_update::suite::LOCALKEYS, "0.0.1").with_paths(paths).with_source(Arc::new(|| Ok(Some(fake_release()))));
+    app.updater = KeysApp::new_updater().with_paths(paths).with_source(Arc::new(|| Ok(Some(fake_release()))));
     let mut harness = harness(app);
     harness.run_steps(2);
     let ctx = harness.ctx.clone();

@@ -23,6 +23,10 @@ const REACHES: [&str; 11] = [
     "\"APPDATA\"",
 ];
 
+/// What a test must not start by itself: another program, the tray, the app as `main` makes it, an updater with the
+/// person's folders; and the temporary folders that nobody removes. (`Command::new` is also the palette's, in the app.)
+const NOT_IN_TESTS: [&str; 5] = ["process::Command", "craft_tray::spawn", "KeysApp::new(", "Updater::new(", "temp_dir()"];
+
 /// Whatever reaches the system is in one file, which is not compiled in the tests: a test can't get there, not even
 /// by mistake. Said of the text of the sources, so nothing of the system is read to prove it.
 #[test]
@@ -40,6 +44,18 @@ fn the_code_that_reaches_the_system_is_not_in_the_test_program() {
         let text = std::fs::read_to_string(path).expect("a source file");
         for (number, line) in text.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//")) {
             found.extend(REACHES.iter().filter(|what| line.contains(**what)).map(|what| format!("{name}:{}: {what}", number + 1)));
+            // An alias would hide the crate from the list.
+            let import = line.trim_start().trim_start_matches("pub ").strip_prefix("use ").unwrap_or_default();
+            if ["arboard", "clipboard_win", "keyring", "winreg"].iter().any(|krate| import.trim_start_matches("::").starts_with(krate)) {
+                found.push(format!("{name}:{}: {line}", number + 1));
+            }
+        }
+        if name != "scratch.rs" {
+            // The test files, and the tests at the end of the others.
+            let tests = if name.starts_with("ui_tests") { text.as_str() } else { text.split_once("mod tests {").map_or("", |(_, tests)| tests) };
+            for line in tests.lines().filter(|line| !line.trim_start().starts_with("//")) {
+                found.extend(NOT_IN_TESTS.iter().filter(|what| line.contains(**what)).map(|what| format!("the tests of {name}: {what}")));
+            }
         }
     }
     assert!(found.is_empty(), "reaches the system outside {REAL}:\n{}", found.join("\n"));

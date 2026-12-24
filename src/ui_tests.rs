@@ -19,8 +19,7 @@ mod system;
 
 /// Pasta temporária própria do teste (o `config.json` e o `state.json` de teste vão para lá).
 fn scratch(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("local-keys-ui-{name}-{nanos}"))
+    crate::scratch::folder(name)
 }
 
 fn app(name: &str, prefs: Prefs) -> KeysApp {
@@ -4185,7 +4184,7 @@ fn merging_again_reports_content_already_present() {
 /// o `same_path` resolve `.`/`..` mesmo sem o arquivo existir e o texto idêntico deixa de ser o único caso barrado.
 #[test]
 fn same_path_resolves_dot_components_without_touching_the_disk() {
-    let base = std::env::temp_dir().join("localkeys-same-path");
+    let base = scratch("same-path");
     let file = base.join("cofre.tkeys");
     let via_parent = base.join("sub").join("..").join("cofre.tkeys");
 

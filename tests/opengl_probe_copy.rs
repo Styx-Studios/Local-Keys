@@ -36,11 +36,23 @@ impl Drop for Copy {
     }
 }
 
-/// An empty profile, inside `target/`.
-fn profile() -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("opengl-probe-{}", std::process::id()));
-    fs::create_dir_all(&folder).expect("a profile for the test");
-    folder
+/// An empty profile, inside `target/`, removed whatever becomes of the test.
+struct Profile(PathBuf);
+
+impl Profile {
+    fn new() -> Self {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("opengl-probe-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a profile for the test");
+        Self(folder)
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        if let Err(why) = fs::remove_dir_all(&self.0) {
+            eprintln!("the profile stays in {}: {why}", self.0.display());
+        }
+    }
 }
 
 /// Runs the copy on `profile` until it ends, and returns what it wrote to stdout.
@@ -72,16 +84,16 @@ fn run_copy(profile: &Path) -> String {
 
 #[test]
 fn the_copy_that_tries_the_opengl_driver_answers_and_does_nothing_else() {
-    let profile = profile();
-    let settings = profile.join(SETTINGS);
+    // Dropped last: nothing may hold a file in it by then.
+    let profile = Profile::new();
+    let settings = profile.0.join(SETTINGS);
     fs::create_dir_all(&settings).expect("the settings folder");
     let lock = File::create(settings.join("instance.lock")).expect("the lock file");
     lock.try_lock().expect("the lock is free");
-    let said = run_copy(&profile);
+    let said = run_copy(&profile.0);
     assert!(!settings.join("show.flag").exists(), "`main` got to the single-instance lock before the probe, and called the window of the app");
     assert!(said.lines().any(|line| line.starts_with(ANSWER)), "no answer: {said:?}");
     let left: Vec<_> = fs::read_dir(&settings).expect("the settings folder").flatten().map(|file| file.file_name()).collect();
     assert_eq!(left, ["instance.lock"], "the copy wrote in the settings folder");
     drop(lock);
-    fs::remove_dir_all(&profile).expect("nothing holds the profile any more");
 }

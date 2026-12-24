@@ -23,6 +23,8 @@ mod prefs;
 mod qr;
 // A gravação do cofre fora da thread da interface (item 5): um save por vez, sem segredo na thread.
 mod save;
+#[cfg(test)]
+mod scratch;
 // O modelo de seleção da lista (unidade 5, peça 2): a tela usa o estado e a barra em `selection_ui.rs`.
 mod selection;
 mod selection_ui;
@@ -1463,10 +1465,8 @@ impl KeysApp {
         let updater = craft_update::updater::Updater::new(&craft_update::suite::LOCALKEYS, CURRENT_VERSION);
         #[cfg(test)]
         let updater = {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let folder = std::env::temp_dir().join(format!("local-keys-updater-{}", std::process::id()));
             updater
-                .with_paths(craft_update::Paths::under(&folder.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string())))
+                .with_paths(craft_update::Paths::under(&scratch::folder("updater")))
                 // Nor the network: a check finds nothing.
                 .with_source(Arc::new(|| Ok(None)))
         };
@@ -6398,7 +6398,7 @@ mod tests {
     /// first frame. The record goes to the settings folder, and nowhere without one.
     #[test]
     fn the_launch_speaks_the_language_of_the_settings() {
-        let folder = std::env::temp_dir().join("local-keys-launch");
+        let folder = scratch::folder("launch");
         for (code, title, add) in [("pt-br", "O {app} não abriu", "Adicionar"), ("en", "{app} could not start", "Add")] {
             let prefs = Prefs::new(code, craft_icons::ThemeMode::System);
             let launch = format!("{:?}", launch(craft_platform::graphics::answer_opengl_probe(), &prefs, &folder));
@@ -6417,7 +6417,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_second_start_calls_the_first() {
-        let folder = std::env::temp_dir().join(format!("local-keys-instance-{}", std::process::id()));
+        let folder = scratch::folder("instance");
         let flag = folder.join("show.flag");
         let first = single_instance(&folder);
         assert!(matches!(first, Instance::First(Some(_))));
@@ -6433,7 +6433,7 @@ mod tests {
     /// has the old text, which a write in place would have changed.
     #[test]
     fn the_last_vault_is_remembered_in_a_whole_file() {
-        let folder = std::env::temp_dir().join(format!("local-keys-state-{}", std::process::id()));
+        let folder = scratch::folder("state");
         let (file, link) = (folder.join("state.json"), folder.join("link.json"));
         remember_last_path(&file, "first.tkeys");
         std::fs::hard_link(&file, &link).expect("a link to the old file");

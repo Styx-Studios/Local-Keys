@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn ler_o_outro_cofre_que_sumiu_e_um_erro_proprio() {
         // Caminho que não existe (nem pasta): a leitura falha e o motivo NÃO é a mensagem do SO com o caminho.
-        let missing = std::env::temp_dir().join(format!("local-keys-que-nao-existe-{}.tkeys", std::process::id()));
+        let missing = crate::scratch::folder("que-nao-existe").join("cofre.tkeys");
         let _ = std::fs::remove_file(&missing);
         let error = open_other(&missing.display().to_string(), "senha").err().expect("ler o que não existe falha");
         assert!(matches!(error, JobError::CouldNotReadOther), "erro próprio, não a mensagem crua do SO");
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn spawn_devolve_o_resultado_pelo_canal() {
-        let dir = std::env::temp_dir().join(format!("local-keys-job-{}", std::process::id()));
+        let dir = crate::scratch::folder("job");
         let _ = std::fs::create_dir_all(&dir);
         let target = dir.join("anexo.bin");
         let target_str = target.display().to_string();
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn anexo_pequeno_e_lido_e_codificado() {
-        let dir = std::env::temp_dir().join(format!("local-keys-anexo-{}", std::process::id()));
+        let dir = crate::scratch::folder("anexo");
         let _ = std::fs::create_dir_all(&dir);
         let src = dir.join("nota.txt");
         assert!(std::fs::write(&src, b"oi").is_ok());

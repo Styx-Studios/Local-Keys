@@ -4,9 +4,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// A folder of this run of the tests, in the place of the person's settings folder.
+/// A folder of the test, in the place of the person's settings folder.
 pub fn settings_folder() -> PathBuf {
-    std::env::temp_dir().join(format!("local-keys-profile-{}", std::process::id()))
+    crate::scratch::root().join("profile")
 }
 
 /// What the app did to the system, for the tests to look at.

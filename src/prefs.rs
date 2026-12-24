@@ -115,8 +115,7 @@ mod tests {
     use craft_icons::ThemeMode;
 
     fn scratch(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        std::env::temp_dir().join(format!("local-keys-prefs-{name}-{nanos}")).join("config.json")
+        crate::scratch::folder(name).join("config.json")
     }
 
     #[test]
