@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::KeysApp;
 
 /// Qual painel nativo mostrar.
+#[cfg_attr(test, allow(dead_code))] // the dialogs are shown by `system/real.rs`, which the tests leave out
 pub(crate) enum Ask {
     /// Escolher um arquivo existente.
     File(rfd::AsyncFileDialog),
@@ -57,8 +58,6 @@ struct Spy {
     dialogs: Vec<Option<PathBuf>>,
     /// Tipo de cada pedido feito ao seletor (`file`, `files`, `save`), na ordem.
     asks: Vec<&'static str>,
-    /// Não abre o diálogo nativo: o pedido registrado é a prova do teste.
-    dry: bool,
 }
 
 /// Seletor em andamento + escolhas prontas.
@@ -105,26 +104,27 @@ impl Pickers {
         if self.busy() {
             return false;
         }
-        #[cfg(test)]
-        if self.spy_records(ask.kind()) {
-            // Modo seco: o pedido fica registrado e o seletor conta como OCUPADO até a resposta
-            // chegar pela fila (`push_for_test`), como a thread real faz.
-            self.showing.store(true, Ordering::SeqCst);
-            return true;
-        }
+        self.show(ctx, ask, then)
+    }
+
+    /// Tests: the request is recorded, and the dialog counts as open until its answer comes (`push_for_test`). No
+    /// native dialog: the code that shows one is not in the test program.
+    #[cfg(test)]
+    fn show(&self, _ctx: &egui::Context, ask: Ask, _then: Then) -> bool {
+        self.spy.lock().unwrap_or_else(PoisonError::into_inner).asks.push(ask.kind());
+        self.showing.store(true, Ordering::SeqCst);
+        true
+    }
+
+    #[cfg(not(test))]
+    fn show(&self, ctx: &egui::Context, ask: Ask, then: Then) -> bool {
         let showing = self.open();
         let done = self.done.clone();
         let ctx = ctx.clone(); // Arc interno: barato; a thread exige 'static
         std::thread::Builder::new()
             .name("file-picker".into())
             .spawn(move || {
-                let paths = pollster::block_on(async {
-                    match ask {
-                        Ask::File(d) => d.pick_file().await.map(|h| vec![h.path().to_path_buf()]).unwrap_or_default(),
-                        Ask::Files(d) => d.pick_files().await.map(|hs| hs.into_iter().map(|h| h.path().to_path_buf()).collect()).unwrap_or_default(),
-                        Ask::Save(d) => d.save_file().await.map(|h| vec![h.path().to_path_buf()]).unwrap_or_default(),
-                    }
-                });
+                let paths = pollster::block_on(crate::system::show_dialog(ask));
                 done.lock().unwrap_or_else(PoisonError::into_inner).push(Picked { paths, then });
                 drop(showing);
                 ctx.request_repaint(); // acorda o frame que consome a resposta
@@ -147,14 +147,6 @@ impl Pickers {
         self.showing.store(false, Ordering::SeqCst);
     }
 
-    /// Testes: registra o tipo do pedido e diz se o modo seco está ligado (o diálogo nativo não abre).
-    #[cfg(test)]
-    fn spy_records(&self, kind: &'static str) -> bool {
-        let mut spy = self.spy.lock().unwrap_or_else(PoisonError::into_inner);
-        spy.asks.push(kind);
-        spy.dry
-    }
-
     /// Testes: a pasta inicial que o app DECIDIU para o seletor (`None` = o padrão do sistema). A
     /// aplicação ao diálogo em si é provada pelo `Debug` do rfd (`file_dialog`).
     #[cfg(test)]
@@ -172,14 +164,6 @@ impl Pickers {
     #[cfg(test)]
     pub(crate) fn asks(&self) -> Vec<&'static str> {
         self.spy.lock().unwrap_or_else(PoisonError::into_inner).asks.clone()
-    }
-
-    /// Testes: daqui em diante o clique só registra o pedido — o diálogo nativo nunca abre (nenhum
-    /// teste abre janela). O estado do `busy` é o mesmo da produção: o pedido ocupa o seletor até a
-    /// resposta ser entregue por `push_for_test`.
-    #[cfg(test)]
-    pub(crate) fn set_dry(&self) {
-        self.spy.lock().unwrap_or_else(PoisonError::into_inner).dry = true;
     }
 }
 

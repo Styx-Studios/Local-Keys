@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use craft_update::updater::{Action, Updater};
 
-use crate::{KeysApp, open_url};
+use crate::KeysApp;
 
 /// How long each phase of the end of the Windows session waits for the vault to be written. There are two phases and
 /// Windows gives the app about 5 seconds in all.
@@ -21,11 +21,11 @@ impl KeysApp {
         let can_close = !self.holds_open_work();
         match show(&mut self.updater, ctx, can_close) {
             Action::None => {}
-            Action::OpenUrl(url) => open_url(&url),
+            Action::OpenUrl(url) => self.system.open_url(&url),
             Action::Close => self.quit.store(true, Ordering::Relaxed),
         }
         // Nothing else wakes the window when a copied password is cleared, and an update may wait for that.
-        if self.updater.prompt_open() && self.clearing_clipboard() {
+        if self.updater.prompt_open() && self.system.clearing_clipboard() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
@@ -48,7 +48,7 @@ impl KeysApp {
     /// a file still being written after the vault was locked, a native file dialog, a copied password that is still
     /// to be cleared from the clipboard.
     fn is_working(&self) -> bool {
-        self.job_label.is_some() || Arc::strong_count(&self.file_jobs) > 1 || self.pickers.pending() || self.clearing_clipboard()
+        self.job_label.is_some() || Arc::strong_count(&self.file_jobs) > 1 || self.pickers.pending() || self.system.clearing_clipboard()
     }
 
     /// Text typed, or a result not used yet, in a form or dialog.
@@ -72,11 +72,6 @@ impl KeysApp {
             || (self.change_open && [&self.chg_old, &self.chg_new, &self.chg_confirm].into_iter().any(|text| !text.is_empty()))
             // The lock screen: a password being typed, to unlock or for a new vault.
             || [&self.master, &self.new_master, &self.new_confirm].into_iter().any(|text| !text.is_empty())
-    }
-
-    /// A password copied from here is still in the clipboard, and only this process clears it.
-    fn clearing_clipboard(&self) -> bool {
-        Arc::strong_count(&self.clearing) > 1
     }
 
     /// Windows is signing out or shutting down, and ends the process without closing the window. The vault's last

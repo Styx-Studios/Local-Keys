@@ -14,7 +14,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod clipboard;
 // What closes the app over work that is not saved: an update waits, the end of the Windows session saves.
 mod closing;
 mod i18n;
@@ -29,6 +28,8 @@ mod selection;
 mod selection_ui;
 mod shell;
 mod size_limit;
+// The clipboard, the credential store, the browser and the file dialogs; in memory in the tests.
+mod system;
 mod theme;
 
 #[cfg(windows)]
@@ -52,13 +53,10 @@ use craft_platform::graphics::{FailureText, Launch, OpenGlProbe};
 use eframe::egui;
 use i18n::{tr, tr_fmt, tr_n, trc};
 use jobs::{AttachmentRead, Created, Job, JobError, JobResult, Renewed, Unlocked};
-use prefs::{Prefs, config_dir};
+use prefs::Prefs;
 use zeroize::Zeroizing;
 
 const APP_ID: &str = "local-keys";
-#[cfg(windows)]
-const KEYRING_SERVICE: &str = "LocalKeys";
-
 /// Título da janela: o `winctl` acha a janela por ele para escondê-la e trazê-la de volta pela bandeja.
 const WINDOW_TITLE: &str = "Local Keys";
 
@@ -101,7 +99,7 @@ fn main() -> ExitCode {
         std::process::exit(i32::from(result.is_err()));
     }
 
-    let settings = config_dir(APP_ID);
+    let settings = system::settings_folder();
     // ── single-instance (só Windows — é lá que o X esconde pra bandeja) ──
     // Mesmo desenho do lab-clip (onda 9): lock de ARQUIVO (`File::try_lock` —
     // o kernel libera sozinho em crash) + flag "mostra-te" consumida pela
@@ -195,30 +193,6 @@ where
         let is_vault = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("tkeys"));
         if is_vault { arg.into_string().ok() } else { None }
     })
-}
-
-/// Abre a página da release no navegador — ação "Download" do prompt do
-/// updater, para instalações que não se auto-atualizam (zip solto, dev build).
-fn open_url(url: &str) {
-    #[cfg(windows)]
-    {
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        use windows::core::{HSTRING, PCWSTR};
-        let verb = HSTRING::from("open");
-        let file = HSTRING::from(url);
-        // > 32 = lançou (mesma convenção do antigo autoupdate com "runas").
-        let res = unsafe { ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(file.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-        if res.0 as usize <= 32 {
-            eprintln!("update: falha ao abrir {url} (código {})", res.0 as usize);
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        if std::process::Command::new("xdg-open").arg(url).spawn().is_err() {
-            eprintln!("update: falha ao abrir {url}");
-        }
-    }
 }
 
 /// Formato escolhido na janela de importação (a senha só é pedida nos dois
@@ -1079,7 +1053,7 @@ fn bitwarden_encrypted(text: &str) -> bool {
 /// Último cofre aberto (pra pré-preencher o caminho e alimentar o quick mode). [KeysApp::state_file] diz onde:
 /// os testes apontam para uma pasta temporária, senão cada `cargo test` trocaria o cofre do usuário.
 fn state_path() -> std::path::PathBuf {
-    config_dir(APP_ID).join("state.json")
+    system::settings_folder().join("state.json")
 }
 
 /// Writes a NEW vault's file. When the person confirmed replacing a file that was already there (the
@@ -1110,24 +1084,6 @@ fn last_path() -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(state_path()).ok()?).ok()?;
     v.get("lastPath")?.as_str().map(str::to_string)
 }
-
-/// Invalida a entrada do desbloqueio rápido no keyring: a chave guardada foi
-/// derivada do salt ANTIGO (a troca de senha recifra com salt novo), então ela
-/// não abre mais o cofre.
-#[cfg(windows)]
-#[cfg_attr(test, allow(dead_code))] // nos testes `invalidate_quick` só registra
-fn invalidate_quick_key(path: &str) {
-    if path.is_empty() {
-        return;
-    }
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, path) {
-        let _ = entry.delete_credential();
-    }
-}
-
-#[cfg(not(windows))]
-#[cfg_attr(test, allow(dead_code))]
-fn invalidate_quick_key(_path: &str) {}
 
 // ── tray (Windows) ─────────────────────────────────────────────────────────
 
@@ -1175,7 +1131,7 @@ fn spawn_tray() -> (Option<craft_tray::Tray>, Arc<AtomicBool>) {
         .spawn(move || {
             // The "show yourself" flag of a second instance (single-instance): this thread consumes
             // it, since `update` does not run with the window hidden.
-            let show_flag = config_dir(APP_ID).join("show.flag");
+            let show_flag = system::settings_folder().join("show.flag");
             loop {
                 match rx.recv_timeout(std::time::Duration::from_millis(200)) {
                     Ok(cmd) => match cmd {
@@ -1398,8 +1354,8 @@ struct KeysApp {
     /// Shared with each job that writes a file, while it writes: such a job goes on after the vault is locked, when
     /// `job_label` no longer tells of it.
     file_jobs: Arc<()>,
-    /// Shared with each copied password that is still to be cleared from the clipboard.
-    clearing: clipboard::Clearing,
+    /// The clipboard, the credential store and the browser.
+    system: system::System,
     /// Gravação do cofre FORA da thread da interface (item 5): um pedido por vez, o resultado volta por canal.
     writer: save::Writer,
     /// A gravação que está na thread agora (`None` = nada em andamento).
@@ -1498,9 +1454,6 @@ struct KeysApp {
     /// Quantas gravações deram certo (só nos testes: afirma que o lote grava UMA vez).
     #[cfg(test)]
     pub(crate) persist_count: usize,
-    /// Os caminhos cuja chave do desbloqueio rápido foi invalidada (só nos testes: o keyring real não é tocado).
-    #[cfg(test)]
-    pub(crate) quick_invalidated: Vec<String>,
 }
 
 impl KeysApp {
@@ -1512,7 +1465,10 @@ impl KeysApp {
         let updater = {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let folder = std::env::temp_dir().join(format!("local-keys-updater-{}", std::process::id()));
-            updater.with_paths(craft_update::Paths::under(&folder.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string())))
+            updater
+                .with_paths(craft_update::Paths::under(&folder.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string())))
+                // Nor the network: a check finds nothing.
+                .with_source(Arc::new(|| Ok(None)))
         };
         updater
     }
@@ -1620,7 +1576,7 @@ impl KeysApp {
             job_label: None,
             job_generation: 0,
             file_jobs: Arc::default(),
-            clearing: clipboard::Clearing::default(),
+            system: system::System::default(),
             writer: save::Writer::new(),
             inflight_write: None,
             write_queue: std::collections::VecDeque::new(),
@@ -1661,12 +1617,10 @@ impl KeysApp {
             palette: craft_palette::Palette::default(),
             top_bar_rect: None,
             footer_rect: None,
-            config_file: config_dir(APP_ID).join("config.json"),
-            state_file: config_dir(APP_ID).join("state.json"),
+            config_file: system::settings_folder().join("config.json"),
+            state_file: system::settings_folder().join("state.json"),
             #[cfg(test)]
             persist_count: 0,
-            #[cfg(test)]
-            quick_invalidated: Vec::new(),
         }
     }
 
@@ -1927,18 +1881,11 @@ impl KeysApp {
     }
 
     // ── desbloqueio rápido (keyring do SO — desenho do oficial) ────────
-    // Só no Windows: secret-service no Linux puxaria libdbus pro build
-    // (runner/AppImage sem dbus-1). Fora do Windows os stubs desligam tudo.
+    // Só no Windows: fora dele o `system.rs` nunca tem chave guardada.
 
-    #[cfg(windows)]
     fn path_has_stored_key(&self) -> bool {
         let path = self.path.trim();
-        !path.is_empty() && keyring::Entry::new(KEYRING_SERVICE, path).and_then(|e| e.get_password()).is_ok()
-    }
-
-    #[cfg(not(windows))]
-    fn path_has_stored_key(&self) -> bool {
-        false
+        !path.is_empty() && self.system.stored_key(path).is_some()
     }
 
     /// Tenta abrir o último cofre com a chave guardada no cofre do SO, sem
@@ -1948,7 +1895,6 @@ impl KeysApp {
     /// Fica SÍNCRONO de propósito: a chave já está derivada, então
     /// `open_with_key` é só o AEAD de poucos KB (sem Argon2) — não há KDF pra
     /// tirar da thread da UI.
-    #[cfg(windows)]
     fn try_quick_unlock(&mut self) {
         use base64::Engine as _;
 
@@ -1958,7 +1904,7 @@ impl KeysApp {
         if path.is_empty() {
             return;
         }
-        let Ok(b64) = keyring::Entry::new(KEYRING_SERVICE, &path).and_then(|e| e.get_password()) else {
+        let Some(b64) = self.system.stored_key(&path) else {
             return;
         };
         let Ok(key) = base64::engine::general_purpose::STANDARD.decode(b64) else {
@@ -1990,19 +1936,13 @@ impl KeysApp {
             },
             Err(_) => {
                 // chave guardada não serve mais (senha trocada / arquivo outro)
-                if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &path) {
-                    let _ = entry.delete_credential();
-                }
+                self.system.forget_key(&path);
             }
         }
         key.fill(0);
         self.quick_ativa = self.path_has_stored_key();
     }
 
-    #[cfg(not(windows))]
-    fn try_quick_unlock(&mut self) {}
-
-    #[cfg(windows)]
     fn store_quick_key(&self, session: &crypto::SessionKey) {
         use base64::Engine as _;
 
@@ -2011,28 +1951,14 @@ impl KeysApp {
             return;
         }
         let b64 = base64::engine::general_purpose::STANDARD.encode(session.key_bytes());
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, path) {
-            let _ = entry.set_password(&b64);
-        }
+        self.system.store_key(path, &b64);
     }
 
-    #[cfg(not(windows))]
-    fn store_quick_key(&self, _session: &crypto::SessionKey) {}
-
-    #[cfg(windows)]
     fn forget_quick_key(&mut self) {
         let path = self.path.trim();
-        if !path.is_empty()
-            && let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, path)
-        {
-            let _ = entry.delete_credential();
+        if !path.is_empty() {
+            self.system.forget_key(path);
         }
-        self.quick_unlock = false;
-        self.quick_ativa = false;
-    }
-
-    #[cfg(not(windows))]
-    fn forget_quick_key(&mut self) {
         self.quick_unlock = false;
         self.quick_ativa = false;
     }
@@ -2481,12 +2407,12 @@ impl KeysApp {
         ui.add_space(6.0);
     }
 
-    /// Invalida a chave do desbloqueio rápido do cofre (nos testes só registra: o keyring real não é tocado).
+    /// Invalida a chave do desbloqueio rápido do cofre: ela foi derivada do salt ANTIGO (a troca de senha recifra com
+    /// salt novo), então não abre mais o cofre.
     fn invalidate_quick(&mut self, path: &str) {
-        #[cfg(test)]
-        self.quick_invalidated.push(path.to_string());
-        #[cfg(not(test))]
-        invalidate_quick_key(path);
+        if !path.is_empty() {
+            self.system.forget_key(path);
+        }
     }
 
     /// Adota o cofre juntado da sincronização (as duas cópias já estão no disco com ele).
@@ -2967,17 +2893,7 @@ impl KeysApp {
 
     /// "Colar imagem": lê a imagem da área de transferência e decodifica o QR dela.
     fn paste_totp_image(&mut self) {
-        let image = arboard::Clipboard::new().and_then(|mut c| c.get_image());
-        let Ok(image) = image else {
-            self.notice(tr("the clipboard has no image").to_string());
-            return;
-        };
-        // O arboard entrega RGBA; um tamanho que não bate com os bytes não é imagem.
-        let Some(rgba) = u32::try_from(image.width)
-            .ok()
-            .zip(u32::try_from(image.height).ok())
-            .and_then(|(w, h)| image::RgbaImage::from_raw(w, h, image.bytes.into_owned()))
-        else {
+        let Some(rgba) = self.system.clipboard_image() else {
             self.notice(tr("the clipboard has no image").to_string());
             return;
         };
@@ -4498,7 +4414,7 @@ impl KeysApp {
             self.form_custom.push(FormCustomField { id: String::new(), name: nome, value: String::new(), hidden: false, revealed: false });
         }
         if let Some((nome, valor)) = copy_value
-            && clipboard::copy_secret(valor, &self.clearing).is_ok()
+            && self.system.copy_secret(valor).is_ok()
         {
             self.copied(&nome);
         }
@@ -4750,7 +4666,7 @@ impl KeysApp {
                 ui.add_space(10.0);
                 ui.add(line(&mut self.gen_result).desired_width(320.0).font(egui::TextStyle::Monospace));
                 ui.horizontal(|ui| {
-                    if ghost(ui, tr("Copy")).clicked() && clipboard::copy_secret(self.gen_result.clone(), &self.clearing).is_ok() {
+                    if ghost(ui, tr("Copy")).clicked() && self.system.copy_secret(self.gen_result.clone()).is_ok() {
                         self.copied(tr("Generator"));
                     }
                     // "Usar" só faz sentido com o form aberto — é ele que
@@ -6381,7 +6297,7 @@ impl KeysApp {
                                                         if ghost(ui, tr("TOTP")).on_hover_text(tr("Copy")).clicked() {
                                                             // código é efêmero, mas marcar
                                                             // exclusão de histórico não custa
-                                                            if clipboard::copy_secret(code.code, &self.clearing).is_ok() {
+                                                            if self.system.copy_secret(code.code).is_ok() {
                                                                 self.copied(&row.name);
                                                             }
                                                         }
@@ -6404,14 +6320,14 @@ impl KeysApp {
                                                 && let Some((user, _, _)) = self.raw.as_ref().and_then(|r| vault::login_triple(r, &row.id))
                                             {
                                                 // usuário não é segredo: cópia simples
-                                                if arboard::Clipboard::new().and_then(|mut c| c.set_text(user)).is_ok() {
+                                                if self.system.copy_text(user).is_ok() {
                                                     self.copied(&row.name);
                                                 }
                                             }
                                             if row.kind == vault::ItemKind::Login
                                                 && ghost(ui, tr("Password")).on_hover_text(tr("Copy")).clicked()
                                                 && let Some((_, pass, _)) = self.raw.as_ref().and_then(|r| vault::login_triple(r, &row.id))
-                                                && clipboard::copy_secret(pass, &self.clearing).is_ok()
+                                                && self.system.copy_secret(pass).is_ok()
                                             {
                                                 self.copied(&row.name);
                                             }

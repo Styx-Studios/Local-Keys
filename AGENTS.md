@@ -87,6 +87,11 @@ changing anything:** the rules below are the summary, not the whole.
   or by the person's hand, or no update ever installs. `on_session_end` (Windows signing out or shutting down) waits
   for the vault's last changes, up to 2 s in each of its two phases; it writes no form draft, opens no dialog and must
   not panic (release builds abort). What each close still loses is in `ROADMAP.md`, Known gaps
+- `src/system.rs` — tests never touch the system clipboard, the credential store, the browser, a native file dialog, the
+  network or the person's settings folder. The app reaches the first four only through `System` (one per app) and
+  `show_dialog`: `system/real.rs`, which is not compiled in the tests, or `system/double.rs`, the same functions kept in
+  the memory of each app, where a test reads what was copied (`app.system.clipboard()`). `src/ui_tests/system.rs` fails
+  when anything else in `src/` reaches the system
 - `config.json` and `state.json` are written with `prefs::write_replacing` (the vault's `atomic_write`: temporary file
   and rename), never in place
 - `docs/sync-merge.md` — the rules for merging two copies of the vault ("Sync with another copy") and for merging a

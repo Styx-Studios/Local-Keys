@@ -172,7 +172,6 @@ an_update_waits_for! {
         app.app_ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, writing));
     };
     a_file_dialog: |app| {
-        app.pickers.set_dry();
         assert!(app.pickers.ask(&egui::Context::default(), crate::pickers::Ask::File(app.file_dialog()), Box::new(|_, _| {})));
     };
     the_answer_of_a_file_dialog: |app| app.pickers.push_for_test(crate::pickers::Picked { paths: Vec::new(), then: Box::new(|_, _| {}) });
@@ -223,10 +222,7 @@ an_update_waits_for! {
         app.lock();
         app.new_master = "x".into();
     };
-    a_copied_password_not_cleared_yet: |app| {
-        let copied = app.clearing.clone();
-        app.app_ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, copied));
-    };
+    a_copied_password_not_cleared_yet: |app| app.system.copy_secret("x".into()).expect("a copy");
 }
 
 /// What is only on the screen holds nothing: an update that waited for it could wait for ever.

@@ -1740,15 +1740,11 @@ fn a_hidden_custom_field_masks_reveals_and_copies() {
     assert_eq!(harness.get_by_label("Value").accesskit_node().role(), Role::TextInput, "revelado");
     harness.get_by_label("Hidden");
     // copiar de verdade: o valor oculto (mascarado ou revelado) vai para a área de transferência.
-    // O app copia direto no clipboard do SO (o harness não intercepta); no Windows dá para conferir
-    // o conteúdo — no Linux de CI, sem clipboard, o clique roda e a cópia falha em silêncio.
+    // O app copia pelo `system.rs`, que nos testes guarda em memória: a área de transferência real não é tocada.
     harness.get_by_label("Copy").click();
     harness.run_steps(2);
-    #[cfg(windows)]
-    {
-        let copied = clipboard_win::get_clipboard_string().unwrap_or_default();
-        assert_eq!(copied, "1234", "o valor oculto copiado para a área de transferência");
-    }
+    assert_eq!(harness.state().system.clipboard(), "1234", "o valor oculto copiado para a área de transferência");
+    assert!(harness.state().system.clearing_clipboard(), "copiado como segredo: é limpo depois");
     // salvar grava o campo como oculto no cofre
     harness.get_by_label("Save").click();
     harness.run_steps(2);
@@ -3757,11 +3753,11 @@ fn the_last_vault_path_of_a_test_never_touches_the_user_state() {
     let mut harness = harness(app);
     harness.run_steps(2);
 
-    // O que importa: nenhum caminho da suíte aponta para o state.json do usuário, e o app de verdade aponta.
-    assert_ne!(scratch_state, crate::state_path(), "o state.json do teste é o do usuário");
+    // Um app recém-criado grava no `state_path`, que nos testes também não é a pasta do usuário (`ui_tests/system.rs`).
+    assert_ne!(scratch_state, crate::state_path());
     assert!(harness.state().state_file != crate::state_path());
-    let real = KeysApp::bare(Prefs::new("en", ThemeMode::Dark));
-    assert_eq!(real.state_file, crate::state_path(), "o app de verdade grava no state.json do usuário");
+    let fresh = KeysApp::bare(Prefs::new("en", ThemeMode::Dark));
+    assert_eq!(fresh.state_file, crate::state_path());
 }
 
 /// A ação de exportar o cofre novo só existe com itens marcados (como as outras da barra de seleção).
@@ -4605,7 +4601,6 @@ fn the_picker_starts_in_the_vault_folder_then_in_the_last_picked_folder() {
     std::fs::create_dir_all(&anexos).expect("pastas do teste");
     let mut vault = unlocked("picker-dir", Prefs::new("en", ThemeMode::Dark));
     vault.path = dir.join("meu-cofre.tkeys").display().to_string();
-    vault.pickers.set_dry();
     let mut h = harness(vault);
     h.run_steps(2);
     let ctx = h.ctx.clone();
@@ -4624,7 +4619,6 @@ fn the_picker_starts_in_the_vault_folder_then_in_the_last_picked_folder() {
 
     // Sem cofre e sem escolha não há de onde tirar: nenhuma pasta inicial.
     let empty = app("picker-dir-empty", Prefs::new("en", ThemeMode::Dark));
-    empty.pickers.set_dry();
     let mut h = harness(empty);
     h.run_steps(2);
     let ctx = h.ctx.clone();
@@ -4635,7 +4629,6 @@ fn the_picker_starts_in_the_vault_folder_then_in_the_last_picked_folder() {
     // app só decide pasta viva (o rfd ignora uma pasta inicial que não resolve, mas o app não a entrega).
     let mut gone = app("picker-dir-relative", Prefs::new("en", ThemeMode::Dark));
     gone.path = "cofre.tkeys".into();
-    gone.pickers.set_dry();
     let mut h = harness(gone);
     h.run_steps(2);
     let ctx = h.ctx.clone();
@@ -4644,7 +4637,6 @@ fn the_picker_starts_in_the_vault_folder_then_in_the_last_picked_folder() {
 
     let mut deleted = unlocked("picker-dir-deleted", Prefs::new("en", ThemeMode::Dark));
     deleted.path = dir.join("cofre-que-nao-existe").join("cofre.tkeys").display().to_string();
-    deleted.pickers.set_dry();
     let mut h = harness(deleted);
     h.run_steps(2);
     let ctx = h.ctx.clone();
@@ -4747,7 +4739,6 @@ fn the_form_add_attachment_button_answers_with_and_without_the_strength_bar() {
         if with_bar {
             app.add_pass = "abc123".into();
         }
-        app.pickers.set_dry();
         let mut h = harness(app);
         h.run_steps(12);
         let barras = h.query_all_by_role(Role::ProgressIndicator).count();
@@ -4766,7 +4757,6 @@ fn the_attachments_dialog_add_button_asks_again_after_a_closed_picker() {
     let mut app = unlocked("attach-again", Prefs::new("en", ThemeMode::Dark));
     let id = item_id(&app, "account.matrix.org");
     app.attach_item = Some(id);
-    app.pickers.set_dry();
     let mut h = harness(app);
     h.run_steps(12);
 
@@ -4797,7 +4787,6 @@ fn locking_forgets_the_folder_of_the_last_picked_file() {
     std::fs::create_dir_all(&anexos).expect("pastas do teste");
     let mut vault = unlocked("picker-lock", Prefs::new("en", ThemeMode::Dark));
     vault.path = dir.join("cofre.tkeys").display().to_string();
-    vault.pickers.set_dry();
     let mut h = harness(vault);
     h.run_steps(2);
 
@@ -5729,7 +5718,7 @@ fn a_late_rekey_result_still_invalidates_the_quick_unlock_key() {
     harness.state_mut().lock();
     hold.release();
     wait_writes_in(&mut harness);
-    assert_eq!(harness.state().quick_invalidated, vec![path], "a chave do keyring foi invalidada");
+    assert_eq!(harness.state().system.forgotten(), vec![path], "a chave do keyring foi invalidada");
 }
 
 /// The files in `dir` that still open with `password`.
@@ -5913,7 +5902,7 @@ fn a_password_change_over_a_vault_changed_on_disk_writes_nothing_and_keeps_the_s
     assert!(!harness.state().locked(), "nothing was changed, so nothing is locked");
     assert!(harness.state().session.is_some(), "the session with the old key stays");
     assert!(harness.state().err.is_some(), "the refusal is said");
-    assert!(harness.state().quick_invalidated.is_empty(), "the quick-unlock key still fits the vault");
+    assert!(harness.state().system.forgotten().is_empty(), "the quick-unlock key still fits the vault");
     assert_eq!(std::fs::read(&path).expect("vault"), b"written by another program");
     assert_eq!(files_opening_with(&dir, "qa"), ["cofre.tkeys.bak"]);
     assert!(!dir.join("cofre.tkeys.rekey").exists(), "no mark for a change that wrote nothing");
@@ -5939,7 +5928,7 @@ fn a_late_password_change_with_a_stuck_backup_still_warns() {
     hold.release();
     wait_writes_in(&mut harness);
     assert!(harness.state().locked());
-    assert_eq!(harness.state().quick_invalidated, vec![path.display().to_string()]);
+    assert_eq!(harness.state().system.forgotten(), vec![path.display().to_string()]);
     assert!(crate::crypto::decrypt_vault("senha-nova", &std::fs::read(&path).expect("vault")).is_ok());
     assert!(shows_old_password_warning(&mut harness), "the lock screen warns");
 }
