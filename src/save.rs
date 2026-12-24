@@ -223,6 +223,21 @@ impl Writer {
         }
     }
 
+    /// [`Self::wait`] for no longer than `limit`. `None` also when the time ran out: the request goes on, and its
+    /// result still comes.
+    pub fn wait_for(&mut self, limit: std::time::Duration) -> Option<Done> {
+        let inflight = self.inflight.as_ref()?;
+        match inflight.rx.recv_timeout(limit) {
+            Ok(done) => {
+                self.inflight = None;
+                Some(done)
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            // The thread is gone without an answer: `poll` says so.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => self.poll(),
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
         self.inflight.is_some()
     }

@@ -14,6 +14,7 @@
 //! exports.
 
 use localkeys_core::merge_other;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
 use zeroize::Zeroizing;
@@ -86,6 +87,22 @@ pub enum Job {
         base: serde_json::Value,
         other: serde_json::Value,
     },
+}
+
+impl Job {
+    /// The job writes a file the person asked for: closing the app before it ends would leave none, or half of one.
+    pub fn writes_a_file(&self) -> bool {
+        match self {
+            Job::SaveAttachment { .. } | Job::WriteExport { .. } | Job::ExportVault { .. } => true,
+            Job::Unlock { .. }
+            | Job::Create { .. }
+            | Job::ChangeMaster { .. }
+            | Job::Import { .. }
+            | Job::ReadAttachment { .. }
+            | Job::MergeOtherOpen { .. }
+            | Job::MergeOther { .. } => false,
+        }
+    }
 }
 
 /// Cofre destrancado pronto pra `adopt` — nada de estado do app aqui.
@@ -206,9 +223,11 @@ pub struct Sent {
 
 /// Sobe a thread do job. `ctx` é um clone do `egui::Context` (Send+Sync): o
 /// `request_repaint` no fim do trabalho é o que faz a UI acordar sem input.
-pub fn spawn(job: Job, generation: u64, tx: Sender<Sent>, ctx: egui::Context) {
+/// `writing` is let go when the work is done, or when no thread could start.
+pub fn spawn(job: Job, generation: u64, tx: Sender<Sent>, ctx: egui::Context, writing: Option<Arc<()>>) {
     let spawned = std::thread::Builder::new().name("keys-job".into()).spawn(move || {
         let result = run(job);
+        drop(writing);
         let _ = tx.send(Sent { generation, result });
         ctx.request_repaint();
     });
@@ -436,6 +455,7 @@ mod tests {
             1,
             tx,
             egui::Context::default(),
+            None,
         );
         let result = rx.recv_timeout(std::time::Duration::from_secs(10));
         match result {

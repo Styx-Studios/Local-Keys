@@ -974,13 +974,11 @@ fn the_form_scrolls_with_page_home_end_and_arrows() {
 }
 
 /// As teclas de rolagem do formulário não vazam por cima de um popup de combo, da paleta (Ctrl+K) ou
-/// do prompt do atualizador: esses diálogos são `Area`s que não entram no `top_modal_layer`. Sem
+/// da oferta do atualizador (os dois primeiros são `Area`s que não entram no `top_modal_layer`). Sem
 /// nenhum deles por cima, a mesma tecla rola (para o teste não passar no vazio).
 #[test]
 fn form_scroll_keys_do_not_leak_through_popups_or_the_palette() {
-    let mut app = tall_login_form("form-sobreposto");
-    // Sem o arquivo do launcher: o prompt do atualizador pode abrir (receita do teste da seleção).
-    app.pin_updater_for_test(scratch("form-sobreposto-pins").join("pins.json"));
+    let app = tall_login_form("form-sobreposto");
     let mut harness = harness(app);
     harness.run_steps(3);
     let topo = harness.get_by_label("Title").rect().top();
@@ -1013,7 +1011,7 @@ fn form_scroll_keys_do_not_leak_through_popups_or_the_palette() {
     let rolou = harness.get_by_label("Title").rect().top();
     assert!(rolou < topo - 100.0, "sem popup/paleta o PageDown tinha de rolar: Title de {topo} para {rolou}");
 
-    // Prompt do atualizador (uma `Area` do craft_update) por cima: PageDown não rola o miolo. Antes,
+    // Oferta do atualizador (um modal do craft_update) por cima: PageDown não rola o miolo. Antes,
     // volta ao topo e confere que voltou — senão o PageDown não teria para onde ir e o passo passaria
     // no vazio.
     press(&mut harness, egui::Key::Home, egui::Modifiers::NONE);
@@ -3157,10 +3155,7 @@ fn fake_release() -> craft_update::Release {
 /// por baixo dele.
 #[test]
 fn the_open_update_prompt_keeps_the_selection_keys_off_the_list() {
-    let mut app = unlocked("select-update-prompt", Prefs::new("en", ThemeMode::Dark));
-    let dir = scratch("select-update-prompt");
-    // Sem o arquivo do launcher: o prompt pode abrir.
-    app.pin_updater_for_test(dir.join("pins.json"));
+    let app = unlocked("select-update-prompt", Prefs::new("en", ThemeMode::Dark));
     let mut harness = harness(app);
     harness.run_steps(2);
     click_row(&mut harness, "192.168.1.34", egui::Modifiers::COMMAND);

@@ -273,9 +273,9 @@ impl KeysApp {
             // A paleta (Ctrl+K) NÃO entra aqui: ela é um popup no topo, sem véu — esconder o rodapé
             // deixaria uma faixa vazia que nada cobre. O guarda dela é o de teclado (update, acima),
             // onde ela já estava.
-            // O prompt do atualizador (craft_update) é um modal do crate: enquanto ele está aberto, o teclado da
-            // seleção não pode apagar por baixo dele.
-            || self.updater.prompt_open()
+            // The offer of an update is a modal of craft_update's: while it is up the keys of the selection must not
+            // delete under it. An update under way is a strip in the corner, no modal: the app stays usable.
+            || (self.updater.prompt_open() && self.app_ctx.memory(|mem| mem.top_modal_layer().is_some()))
             || self.batch_delete_ask.is_some()
     }
 }

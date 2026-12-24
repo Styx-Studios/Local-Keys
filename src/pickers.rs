@@ -70,10 +70,32 @@ pub(crate) struct Pickers {
     spy: Arc<Mutex<Spy>>,
 }
 
+/// A dialog that is open. Dropped with the thread's work, or with the thread that could not start: either way the
+/// next dialog can open, and an update stops waiting for this one.
+struct Showing(Arc<AtomicBool>);
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Pickers {
     /// Um seletor está aberto (ou a resposta ainda espera o frame)?
     pub(crate) fn busy(&self) -> bool {
         self.showing.load(Ordering::SeqCst)
+    }
+
+    /// Busy, or with an answer no frame has taken yet.
+    pub(crate) fn pending(&self) -> bool {
+        // In this order: the thread leaves its answer before it stops being busy.
+        self.busy() || !self.done.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    }
+
+    /// Marks a dialog as open until what it returns is dropped.
+    fn open(&self) -> Showing {
+        self.showing.store(true, Ordering::SeqCst);
+        Showing(self.showing.clone())
     }
 
     /// Mostra `ask` sem bloquear o frame; `then` roda num frame posterior com
@@ -90,8 +112,7 @@ impl Pickers {
             self.showing.store(true, Ordering::SeqCst);
             return true;
         }
-        self.showing.store(true, Ordering::SeqCst);
-        let showing = self.showing.clone();
+        let showing = self.open();
         let done = self.done.clone();
         let ctx = ctx.clone(); // Arc interno: barato; a thread exige 'static
         std::thread::Builder::new()
@@ -105,7 +126,7 @@ impl Pickers {
                     }
                 });
                 done.lock().unwrap_or_else(PoisonError::into_inner).push(Picked { paths, then });
-                showing.store(false, Ordering::SeqCst);
+                drop(showing);
                 ctx.request_repaint(); // acorda o frame que consome a resposta
             })
             .is_ok()
@@ -159,5 +180,21 @@ impl Pickers {
     #[cfg(test)]
     pub(crate) fn set_dry(&self) {
         self.spy.lock().unwrap_or_else(PoisonError::into_inner).dry = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dialog whose thread could not start, or ended without an answer, doesn't stay open for ever.
+    #[test]
+    fn a_dialog_that_is_gone_is_not_pending() {
+        let pickers = Pickers::default();
+        assert!(!pickers.pending());
+        let open = pickers.open();
+        assert!(pickers.busy() && pickers.pending());
+        drop(open);
+        assert!(!pickers.busy() && !pickers.pending());
     }
 }

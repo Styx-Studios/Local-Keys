@@ -84,11 +84,17 @@ impl Prefs {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, serde_json::to_string_pretty(self)?)
+        write_replacing(path, serde_json::to_string_pretty(self)?.as_bytes())
     }
+}
+
+/// Writes a small file of the app as the vault is written: beside it, on disk, and then renamed over it. A process
+/// that ends halfway, or a full disk, leaves the old file whole.
+pub fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    localkeys_core::vault::atomic_write(path, bytes).map_err(std::io::Error::other)
 }
 
 /// A pasta de config do app.

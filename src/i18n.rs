@@ -60,6 +60,11 @@ pub fn tr(source: &'static str) -> &'static str {
     I18N.t(current(), source)
 }
 
+/// [`tr`] for a text that is not a literal of this app: the lines a shared crate brings.
+pub fn tr_text(source: &str) -> &str {
+    I18N.t(current(), source)
+}
+
 /// `tr_fmt` com os `{nome}` preenchidos (`tr_fmt("version {version}", &[("version", "1.0")])`).
 pub fn tr_fmt(source: &'static str, args: &[(&str, &str)]) -> String {
     craft_i18n::fmt(tr(source), args)

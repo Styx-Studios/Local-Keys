@@ -17,9 +17,12 @@ fn shortcut_text(ctx: &egui::Context) -> String {
 }
 
 impl KeysApp {
-    /// Grava o config.json (idioma, tema e a pasta lembrada da lista).
-    pub(crate) fn save_prefs(&self) {
-        let _ = self.prefs.save_to(&self.config_file);
+    /// Grava o config.json (idioma, tema e a pasta lembrada da lista). A failure is said: the choice holds only until
+    /// the app closes.
+    pub(crate) fn save_prefs(&mut self) {
+        if let Err(error) = self.prefs.save_to(&self.config_file) {
+            self.notice(format!("{}: {error}", tr("the settings could not be saved")));
+        }
     }
 
     /// Troca o modo de tema: aplica e grava.

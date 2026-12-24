@@ -173,7 +173,7 @@ an_update_waits_for! {
     };
     a_file_dialog: |app| {
         app.pickers.set_dry();
-        assert!(app.pickers.ask(&egui::Context::default(), crate::pickers::Ask::File(rfd::AsyncFileDialog::new()), Box::new(|_, _| {})));
+        assert!(app.pickers.ask(&egui::Context::default(), crate::pickers::Ask::File(app.file_dialog()), Box::new(|_, _| {})));
     };
     the_answer_of_a_file_dialog: |app| app.pickers.push_for_test(crate::pickers::Picked { paths: Vec::new(), then: Box::new(|_, _| {}) });
     an_attachment_waiting_for_a_yes: |app| {

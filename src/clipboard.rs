@@ -21,7 +21,7 @@ mod imp {
 
     const CLEAR_AFTER: Duration = Duration::from_secs(30);
 
-    pub fn copy_secret(text: String) -> Result<(), String> {
+    pub fn copy_secret(text: String, clearing: &super::Clearing) -> Result<(), String> {
         {
             // Abre a área de transferência (RAII: fecha ao sair do bloco).
             let _clip = Clipboard::new_attempts(10).map_err(|e| format!("abrir clipboard: {e}"))?;
@@ -37,6 +37,7 @@ mod imp {
 
         // Limpa em 30 s, mas só se a área de transferência ainda contiver o segredo
         // (para não apagar algo que o usuário copiou depois).
+        let clearing = clearing.clone();
         std::thread::spawn(move || {
             std::thread::sleep(CLEAR_AFTER);
             if let Ok(current) = get_clipboard_string()
@@ -46,6 +47,7 @@ mod imp {
                     let _ = empty();
                 });
             }
+            drop(clearing);
         });
         Ok(())
     }
@@ -57,9 +59,10 @@ mod imp {
 
     const CLEAR_AFTER: Duration = Duration::from_secs(30);
 
-    pub fn copy_secret(text: String) -> Result<(), String> {
+    pub fn copy_secret(text: String, clearing: &super::Clearing) -> Result<(), String> {
         let mut c = arboard::Clipboard::new().map_err(|e| e.to_string())?;
         c.set_text(text.clone()).map_err(|e| e.to_string())?;
+        let clearing = clearing.clone();
         std::thread::spawn(move || {
             std::thread::sleep(CLEAR_AFTER);
             if let Ok(mut c) = arboard::Clipboard::new() {
@@ -68,9 +71,14 @@ mod imp {
                     let _ = c.set_text("");
                 }
             }
+            drop(clearing);
         });
         Ok(())
     }
 }
 
 pub use imp::copy_secret;
+
+/// Shared with every copy until its 30 seconds are over: more than one owner means that a password is still to be
+/// cleared, which only this process does.
+pub type Clearing = std::sync::Arc<()>;

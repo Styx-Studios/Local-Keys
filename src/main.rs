@@ -15,6 +15,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clipboard;
+// What closes the app over work that is not saved: an update waits, the end of the Windows session saves.
+mod closing;
 mod i18n;
 mod jobs;
 mod pickers;
@@ -40,11 +42,13 @@ use localkeys_core::{
     totp, vault, vault_export, vault_file,
 };
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
 use craft_icons::Icon;
+use craft_platform::graphics::{FailureText, Launch, OpenGlProbe};
 use eframe::egui;
 use i18n::{tr, tr_fmt, tr_n, trc};
 use jobs::{AttachmentRead, Created, Job, JobError, JobResult, Renewed, Unlocked};
@@ -82,46 +86,37 @@ fn load_window_icon() -> egui::IconData {
     }
 }
 
-fn main() -> eframe::Result<()> {
+fn main() -> ExitCode {
+    // First of all. Windows: `Launch` may start a copy of this program just to see whether the OpenGL driver
+    // loads; in that copy this ends the process. Whatever came before would run in the copy too: the
+    // single-instance lock below would call the window of the app that started it.
+    let opengl = craft_platform::graphics::answer_opengl_probe();
+
     // Windows: o helper de update é uma CÓPIA deste programa iniciada com
-    // `--finish-update` (craft_update). Roda ANTES de tudo — inclusive da
-    // guarda de instância única abaixo, que o helper não pode bloquear (ele
-    // espera o app sair e instala por conta própria).
+    // `--finish-update` (craft_update). Roda ANTES da guarda de instância
+    // única abaixo, que o helper não pode bloquear (ele espera o app sair e
+    // instala por conta própria).
     #[cfg(windows)]
     if let Some(result) = craft_update::self_update::finish(&craft_update::suite::LOCALKEYS, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
         std::process::exit(i32::from(result.is_err()));
     }
 
+    let settings = config_dir(APP_ID);
     // ── single-instance (só Windows — é lá que o X esconde pra bandeja) ──
     // Mesmo desenho do lab-clip (onda 9): lock de ARQUIVO (`File::try_lock` —
     // o kernel libera sozinho em crash) + flag "mostra-te" consumida pela
     // thread da bandeja. Sem isso, abrir pelo ícone de novo cria uma segunda
     // instância (e segunda bandeja) em vez de acordar a que já existe.
     #[cfg(windows)]
-    {
-        let dir = config_dir(APP_ID);
-        let _ = std::fs::create_dir_all(&dir);
-        let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("instance.lock"));
-        let segunda = match &lock {
-            Ok(f) => f.try_lock().is_err(),
-            // Sem conseguir abrir o lock: segue SEM guarda — melhor rodar
-            // sem single-instance do que não rodar.
-            Err(_) => false,
-        };
-        if segunda {
-            let _ = std::fs::write(dir.join("show.flag"), b"1");
-            return Ok(()); // a bandeja do primeiro atende a flag e mostra
-        }
-        if let Ok(f) = lock {
-            std::mem::forget(f); // lock vive até o processo morrer
-        }
+    match single_instance(&settings) {
+        Instance::Second => return ExitCode::SUCCESS,    // a bandeja do primeiro atende a flag e mostra
+        Instance::First(lock) => std::mem::forget(lock), // lock vive até o processo morrer
     }
 
-    let prefs = Prefs::load_from(&config_dir(APP_ID).join("config.json"));
-    i18n::set_language(&prefs.language);
+    let prefs = Prefs::load_from(&settings.join("config.json"));
     // "Abrir com" / duplo clique num `.tkeys`: o Explorer e o `%F` do .desktop mandam o caminho no argv.
     let initial_vault = vault_from_args(std::env::args_os().skip(1));
-    let mut options = eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
             .with_inner_size([480.0, 660.0])
@@ -129,11 +124,7 @@ fn main() -> eframe::Result<()> {
             .with_icon(load_window_icon()),
         ..Default::default()
     };
-    // Before the window exists: on Windows, never Vulkan, and OpenGL only where DirectX 12 has no
-    // usable GPU (see `craft_platform::graphics`).
-    craft_platform::graphics::configure(&mut options);
-    eframe::run_native(
-        APP_ID,
+    launch(opengl, &prefs, &settings).run_to_exit_code(
         options,
         Box::new(move |cc| {
             // O carregador de SVG dos ícones da suíte (craft-icons).
@@ -151,6 +142,44 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// What a start of the app finds.
+#[cfg(windows)]
+enum Instance {
+    /// No other is running. The lock lasts as long as the file is open; `None` when it can't be opened, and the
+    /// app runs unguarded, which is better than not running.
+    First(Option<std::fs::File>),
+    /// Another holds the lock, and was asked to show itself.
+    Second,
+}
+
+/// Takes the single-instance lock in `dir`, the settings folder, or calls the instance that has it.
+#[cfg(windows)]
+fn single_instance(dir: &Path) -> Instance {
+    let _ = std::fs::create_dir_all(dir);
+    let Ok(lock) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("instance.lock")) else {
+        return Instance::First(None);
+    };
+    if lock.try_lock().is_ok() {
+        return Instance::First(Some(lock));
+    }
+    let _ = std::fs::write(dir.join("show.flag"), b"1");
+    Instance::Second
+}
+
+/// How the window opens. On Windows: never Vulkan, OpenGL only where DirectX 12 has no usable GPU and its driver
+/// loads in a copy of the app, and a second start when the first finds no graphics. When nothing opens, a message
+/// says so, in the language of the settings: this sets it, for the interface as well. The record of the start's
+/// graphics goes to `settings`, the app's settings folder (the app has no log).
+fn launch(opengl: OpenGlProbe, prefs: &Prefs, settings: &Path) -> Launch {
+    i18n::set_language(&prefs.language);
+    // A relative folder (no profile in the environment) would leave the file wherever the app was started from.
+    let record = settings.is_absolute().then(|| settings.join("graphics.log"));
+    Launch::new(APP_ID)
+        .probe_opengl(opengl)
+        .record_in(record)
+        .failure_text(FailureText::default().translated(|source| i18n::tr_text(source).to_owned()))
 }
 
 /// O cofre pedido na linha de comando: o primeiro argumento com extensão `.tkeys` (sem diferenciar
@@ -1070,11 +1099,11 @@ fn create_over(path: &Path, file: &[u8]) -> Result<(), String> {
     vault::atomic_write(path, file)
 }
 
+/// Best effort: when it fails, the next start offers the previous vault.
 fn remember_last_path(file: &std::path::Path, path: &str) {
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if let Err(error) = prefs::write_replacing(file, serde_json::json!({ "lastPath": path }).to_string().as_bytes()) {
+        eprintln!("state.json: {error}");
     }
-    let _ = std::fs::write(file, serde_json::json!({ "lastPath": path }).to_string());
 }
 
 fn last_path() -> Option<String> {
@@ -1366,6 +1395,11 @@ struct KeysApp {
     /// Geração do job em andamento: o resultado só é aplicado se veio desta geração (um resultado de job cancelado
     /// é descartado em vez de reabrir um diálogo).
     job_generation: u64,
+    /// Shared with each job that writes a file, while it writes: such a job goes on after the vault is locked, when
+    /// `job_label` no longer tells of it.
+    file_jobs: Arc<()>,
+    /// Shared with each copied password that is still to be cleared from the clipboard.
+    clearing: clipboard::Clearing,
     /// Gravação do cofre FORA da thread da interface (item 5): um pedido por vez, o resultado volta por canal.
     writer: save::Writer,
     /// A gravação que está na thread agora (`None` = nada em andamento).
@@ -1470,6 +1504,19 @@ struct KeysApp {
 }
 
 impl KeysApp {
+    /// The updater. Each app of a test has folders of its own: in the real ones it would hold the window lock of the
+    /// installed app and take the error its last update left.
+    fn new_updater() -> craft_update::updater::Updater {
+        let updater = craft_update::updater::Updater::new(&craft_update::suite::LOCALKEYS, CURRENT_VERSION);
+        #[cfg(test)]
+        let updater = {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let folder = std::env::temp_dir().join(format!("local-keys-updater-{}", std::process::id()));
+            updater.with_paths(craft_update::Paths::under(&folder.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string())))
+        };
+        updater
+    }
+
     /// O estado inicial, sem tocar no disco, no cofre do SO nem na bandeja (os testes de UI partem daqui).
     fn bare(prefs: Prefs) -> Self {
         Self {
@@ -1540,7 +1587,7 @@ impl KeysApp {
             export_vault_reveal: false,
             export_vault_err: None,
             export_vault_kdf: crypto::KdfParams::default(),
-            updater: craft_update::updater::Updater::new(&craft_update::suite::LOCALKEYS, CURRENT_VERSION),
+            updater: Self::new_updater(),
             import_open: false,
             import_kind: ImportKind::Kdbx,
             import_path: String::new(),
@@ -1572,6 +1619,8 @@ impl KeysApp {
             job_rx: None,
             job_label: None,
             job_generation: 0,
+            file_jobs: Arc::default(),
+            clearing: clipboard::Clearing::default(),
             writer: save::Writer::new(),
             inflight_write: None,
             write_queue: std::collections::VecDeque::new(),
@@ -1712,15 +1761,6 @@ impl KeysApp {
             return;
         }
         self.last_picked_dir = Some(dir.to_path_buf());
-    }
-
-    /// Os testes apontam o atualizador para um arquivo de escolhas deles (o `Updater` não é `Default`, e a
-    /// troca não pode mover o campo com o `Drop` do app vivo).
-    #[cfg(test)]
-    pub(crate) fn pin_updater_for_test(&mut self, pins: PathBuf) {
-        let fresh = craft_update::updater::Updater::new(&craft_update::suite::LOCALKEYS, CURRENT_VERSION);
-        let old = std::mem::replace(&mut self.updater, fresh);
-        self.updater = old.with_pins_path(pins);
     }
 
     /// Tranca: apaga a sessão (Drop → Zeroizing limpa a chave) e o vault em
@@ -3628,7 +3668,8 @@ impl KeysApp {
         self.job_generation = self.job_generation.wrapping_add(1);
         // O `Context` é Send+Sync: a thread chama `request_repaint()` no fim e
         // o resultado aparece sem o usuário mexer no mouse.
-        jobs::spawn(job, self.job_generation, tx, ctx.clone());
+        let writing = job.writes_a_file().then(|| self.file_jobs.clone());
+        jobs::spawn(job, self.job_generation, tx, ctx.clone(), writing);
         self.job_rx = Some(rx);
         self.job_label = Some(label);
         self.err = None;
@@ -3653,6 +3694,10 @@ impl KeysApp {
             // spinner girando pra sempre. Um resultado que já disparou OUTRO job
             // (fila de anexos, junção) deixou um canal novo — aí não há "sem resultado".
             if self.job_rx.is_none() && self.job_label.take().is_some() {
+                // A password change that never ran wrote nothing: without this the vault would refuse every change.
+                if matches!(self.write_wait, Some(WriteWait::Rekey)) && !self.save_busy_now() {
+                    self.write_wait = None;
+                }
                 self.err = Some(tr("the operation ended without a result").into());
             }
         } else if self.job_rx.is_none() {
@@ -3967,15 +4012,14 @@ impl KeysApp {
                 (ui.ctx().content_rect().height() - MODAL_VERTICAL_MARGIN - WINDOW_MARGIN - altura_acima - FORM_FOOTER_HEIGHT - altura_erro)
                     .max(120.0);
             // O teclado do miolo só age quando o formulário é o diálogo do topo e nada está por cima:
-            // o popup de um combo (Type/Folder), a paleta (Ctrl+K) e o prompt do atualizador são
-            // `Area`s que não entram no `top_modal_layer`. Para os popups, `Popup::is_any_open` lê a
+            // o popup de um combo (Type/Folder) e a paleta (Ctrl+K) são
+            // `Area`s que não entram no `top_modal_layer` (a oferta do atualizador é um modal e entra). Para os popups, `Popup::is_any_open` lê a
             // MEMÓRIA (do quadro anterior), e não o `ctx.any_popup_open()` que o teclado da lista usa
             // em `selection_ui.rs`: lá ele roda depois dos popups do passe; aqui, antes de eles serem
             // desenhados.
             let no_topo =
                 ctx.memory(|mem| mem.top_modal_layer()) == Some(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("form")));
-            let teclado_do_miolo =
-                no_topo && !egui::Popup::is_any_open(ctx) && !self.palette.is_open() && !self.updater.prompt_open();
+            let teclado_do_miolo = no_topo && !egui::Popup::is_any_open(ctx) && !self.palette.is_open();
             // Salt novo por abertura: o estado da rolagem persistia por id e o Edit de OUTRO item
             // reabria na rolagem do formulário anterior (D04 do teste independente).
             // `animated(false)`: o novo offset é aplicado direto no fim do passe (e pintado no quadro
@@ -4454,7 +4498,7 @@ impl KeysApp {
             self.form_custom.push(FormCustomField { id: String::new(), name: nome, value: String::new(), hidden: false, revealed: false });
         }
         if let Some((nome, valor)) = copy_value
-            && clipboard::copy_secret(valor).is_ok()
+            && clipboard::copy_secret(valor, &self.clearing).is_ok()
         {
             self.copied(&nome);
         }
@@ -4706,7 +4750,7 @@ impl KeysApp {
                 ui.add_space(10.0);
                 ui.add(line(&mut self.gen_result).desired_width(320.0).font(egui::TextStyle::Monospace));
                 ui.horizontal(|ui| {
-                    if ghost(ui, tr("Copy")).clicked() && clipboard::copy_secret(self.gen_result.clone()).is_ok() {
+                    if ghost(ui, tr("Copy")).clicked() && clipboard::copy_secret(self.gen_result.clone(), &self.clearing).is_ok() {
                         self.copied(tr("Generator"));
                     }
                     // "Usar" só faz sentido com o form aberto — é ele que
@@ -5727,6 +5771,8 @@ impl KeysApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.quit.store(false, Ordering::Relaxed);
             self.quit_blocked = true;
+            // The offer of an update would cover the warning.
+            self.updater.dismiss_offer();
         }
 
         self.updater.tick(ctx);
@@ -5834,15 +5880,9 @@ impl KeysApp {
         self.settings_modal(ctx);
         self.palette_ui(ctx);
 
-        // Prompt de update (craft_update): modal próprio do crate, por cima de
-        // tudo. "Atualizar e reiniciar" pede o fechamento pelo caminho limpo
-        // que a bandeja já usa (flag de quit → `ViewportCommand::Close`) — o
-        // helper do craft_update instala e relança depois que o app sai.
-        match self.updater.show(ctx) {
-            craft_update::updater::Action::None => {}
-            craft_update::updater::Action::OpenUrl(url) => open_url(&url),
-            craft_update::updater::Action::Close => self.quit.store(true, Ordering::Relaxed),
-        }
+        // The update card (craft_update), over everything: the offer is a modal, an update under way a strip in the
+        // corner. The close it asks for goes by the way of Exit, and waits while something is open (`closing.rs`).
+        self.update_step(ctx, craft_update::updater::Updater::show_if);
 
         // rodapé: progresso do job (card + spinner) e o toast, centro embaixo
         self.footer(ctx);
@@ -5852,6 +5892,11 @@ impl KeysApp {
 impl eframe::App for KeysApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+    }
+
+    /// The vault's last changes, before Windows ends the process (`closing.rs`).
+    fn on_session_end(&mut self, ending: &eframe::SessionEnding) {
+        self.session_ending(ending.phase);
     }
 }
 
@@ -6336,7 +6381,7 @@ impl KeysApp {
                                                         if ghost(ui, tr("TOTP")).on_hover_text(tr("Copy")).clicked() {
                                                             // código é efêmero, mas marcar
                                                             // exclusão de histórico não custa
-                                                            if clipboard::copy_secret(code.code).is_ok() {
+                                                            if clipboard::copy_secret(code.code, &self.clearing).is_ok() {
                                                                 self.copied(&row.name);
                                                             }
                                                         }
@@ -6366,7 +6411,7 @@ impl KeysApp {
                                             if row.kind == vault::ItemKind::Login
                                                 && ghost(ui, tr("Password")).on_hover_text(tr("Copy")).clicked()
                                                 && let Some((_, pass, _)) = self.raw.as_ref().and_then(|r| vault::login_triple(r, &row.id))
-                                                && clipboard::copy_secret(pass).is_ok()
+                                                && clipboard::copy_secret(pass, &self.clearing).is_ok()
                                             {
                                                 self.copied(&row.name);
                                             }
