@@ -154,8 +154,14 @@ impl Art {
                 if (px.width, px.height) != (size, size) {
                     return Err(format!("{name}-{size}.png is {}x{}", px.width, px.height));
                 }
-                let ink: Vec<u32> =
-                    px.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 200).map(|p| (u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])) / 3).collect();
+                let ink: Vec<u32> = px
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[3] > 200)
+                    .map(|p| (u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])) / 3)
+                    .collect();
                 let Ok(count) = u32::try_from(ink.len()) else { return Err(format!("{name}-{size}.png is too large")) };
                 if count == 0 {
                     return Err(format!("{name}-{size}.png has no opaque pixel"));

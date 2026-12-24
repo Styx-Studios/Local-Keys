@@ -281,7 +281,8 @@ mod tests {
         icon: "com.localagenda.app",
         args: &["--agent"],
     };
-    const PLAIN: Entry = Entry { run_value: "LocalUtils", desktop_file: "com.localutils.app.desktop", name: "Local Utils", icon: "com.localutils.app", args: &[] };
+    const PLAIN: Entry =
+        Entry { run_value: "LocalUtils", desktop_file: "com.localutils.app.desktop", name: "Local Utils", icon: "com.localutils.app", args: &[] };
 
     #[test]
     fn the_command_quotes_the_program_and_keeps_the_arguments() {
@@ -321,7 +322,11 @@ mod tests {
         assert_eq!(xdg::dir_from(Some(abs.clone()), p("/home/u")), Some(abs.join("autostart")));
         assert_eq!(xdg::dir_from(None, p("/home/u")), Some(PathBuf::from("/home/u").join(".config").join("autostart")));
         assert_eq!(xdg::dir_from(p(""), p("/home/u")), Some(PathBuf::from("/home/u").join(".config").join("autostart")), "empty counts as unset");
-        assert_eq!(xdg::dir_from(p("relative"), p("/home/u")), Some(PathBuf::from("/home/u").join(".config").join("autostart")), "a relative one is ignored");
+        assert_eq!(
+            xdg::dir_from(p("relative"), p("/home/u")),
+            Some(PathBuf::from("/home/u").join(".config").join("autostart")),
+            "a relative one is ignored"
+        );
         assert_eq!(xdg::dir_from(None, None), None);
         assert_eq!(xdg::dir_from(None, p("")), None);
     }
