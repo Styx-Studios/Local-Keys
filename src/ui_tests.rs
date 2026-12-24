@@ -14,6 +14,8 @@ use crate::{FormCustomField, KeysApp, NewKind};
 
 /// What an update, an exit and the end of the Windows session do with work that is not saved.
 mod closing;
+/// What keeps the tests out of the system of whoever runs them.
+mod system;
 
 /// Pasta temporária própria do teste (o `config.json` e o `state.json` de teste vão para lá).
 fn scratch(name: &str) -> PathBuf {
