@@ -6413,6 +6413,75 @@ impl KeysApp {
 mod tests {
     use super::*;
 
+    /// The copy of the app that tries the OpenGL driver runs `main` down to that line, so nothing may come
+    /// before it: the single-instance lock, there, would call the window of the app that is open.
+    #[test]
+    fn main_answers_the_opengl_probe_first() {
+        assert_eq!(craft_platform::graphics::main_answers_first(include_str!("main.rs")), Ok(()));
+    }
+
+    /// Each line of the message, in each language.
+    #[test]
+    fn the_message_of_a_window_that_never_opens_is_translated() {
+        for code in i18n::LANGUAGES {
+            i18n::set_language(code);
+            let _ = FailureText::default().translated(|source| {
+                assert!(code == "en" || i18n::tr_text(source) != source, "{code}: no translation of {source:?}");
+                String::new()
+            });
+        }
+        i18n::set_language("en");
+    }
+
+    /// The language of the settings holds before there is a window: for the message above, the tray menu and the
+    /// first frame. The record goes to the settings folder, and nowhere without one.
+    #[test]
+    fn the_launch_speaks_the_language_of_the_settings() {
+        let folder = std::env::temp_dir().join("local-keys-launch");
+        for (code, title, add) in [("pt-br", "O {app} não abriu", "Adicionar"), ("en", "{app} could not start", "Add")] {
+            let prefs = Prefs::new(code, craft_icons::ThemeMode::System);
+            let launch = format!("{:?}", launch(craft_platform::graphics::answer_opengl_probe(), &prefs, &folder));
+            assert!(launch.contains(title), "{code}: {launch}");
+            assert!(launch.contains("graphics.log"), "{launch}");
+            assert!(launch.contains("OpenGlProbe"), "{launch}");
+            assert_eq!(i18n::tr("Add"), add);
+        }
+        let prefs = Prefs::new("en", craft_icons::ThemeMode::System);
+        let relative = format!("{:?}", launch(craft_platform::graphics::answer_opengl_probe(), &prefs, Path::new("local-keys")));
+        assert!(!relative.contains("graphics.log"), "a relative folder leaves the file wherever the app was started from: {relative}");
+    }
+
+    /// A second start asks the first one to show itself and goes no further; the first asks nothing. Tried on
+    /// the function and not on the program: run without the guard, the program would open its window.
+    #[cfg(windows)]
+    #[test]
+    fn a_second_start_calls_the_first() {
+        let folder = std::env::temp_dir().join(format!("local-keys-instance-{}", std::process::id()));
+        let flag = folder.join("show.flag");
+        let first = single_instance(&folder);
+        assert!(matches!(first, Instance::First(Some(_))));
+        assert!(!flag.exists(), "the first start called itself");
+        assert!(matches!(single_instance(&folder), Instance::Second));
+        assert!(flag.exists(), "the first was not called");
+        drop(first);
+        assert!(matches!(single_instance(&folder), Instance::First(Some(_))), "the lock ends with its holder");
+        std::fs::remove_dir_all(&folder).expect("temp dir");
+    }
+
+    /// The last vault's path is written beside `state.json` and renamed over it: a hard link to the old file still
+    /// has the old text, which a write in place would have changed.
+    #[test]
+    fn the_last_vault_is_remembered_in_a_whole_file() {
+        let folder = std::env::temp_dir().join(format!("local-keys-state-{}", std::process::id()));
+        let (file, link) = (folder.join("state.json"), folder.join("link.json"));
+        remember_last_path(&file, "first.tkeys");
+        std::fs::hard_link(&file, &link).expect("a link to the old file");
+        remember_last_path(&file, "second.tkeys");
+        assert!(std::fs::read_to_string(&file).expect("the new file").contains("second.tkeys"));
+        assert!(std::fs::read_to_string(&link).expect("the old file").contains("first.tkeys"), "the file was written in place");
+        std::fs::remove_dir_all(&folder).expect("temp dir");
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_tray_glyph_has_every_size_and_contrasts_with_the_taskbar() {

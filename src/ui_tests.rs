@@ -12,6 +12,9 @@ use crate::prefs::Prefs;
 
 use crate::{FormCustomField, KeysApp, NewKind};
 
+/// What an update, an exit and the end of the Windows session do with work that is not saved.
+mod closing;
+
 /// Pasta temporária própria do teste (o `config.json` e o `state.json` de teste vão para lá).
 fn scratch(name: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());

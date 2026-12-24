@@ -149,6 +149,40 @@ mod tests {
         assert_eq!(Prefs::load_from(&path).folder, None);
     }
 
+    /// The settings are written beside `config.json` and renamed over it, so a write cut short leaves the old file: a
+    /// hard link to it still has the old choices, which a write in place would have changed.
+    #[test]
+    fn a_save_replaces_the_file_and_never_writes_over_it() {
+        let path = scratch("replaced");
+        let link = path.with_file_name("link.json");
+        let (old, new) = (Prefs::new("es", ThemeMode::Dark), Prefs::new("en", ThemeMode::Light));
+        old.save_to(&path).expect("grava");
+        std::fs::hard_link(&path, &link).expect("a link to the old file");
+        new.save_to(&path).expect("grava");
+        assert_eq!(Prefs::load_from(&path), new);
+        assert_eq!(Prefs::load_from(&link), old, "the file was written in place");
+    }
+
+    /// A save that fails leaves the good file as it was, and nothing beside it.
+    #[test]
+    fn a_save_that_fails_leaves_the_old_file_whole() {
+        let path = scratch("refused");
+        let folder = path.parent().expect("pasta").to_path_buf();
+        let old = Prefs::new("es", ThemeMode::Dark);
+        old.save_to(&path).expect("grava");
+        // Windows refuses to rename over a read-only file; on Unix it is the folder that refuses a new name.
+        let locked = if cfg!(unix) { &folder } else { &path };
+        let free = std::fs::metadata(locked).expect("metadata").permissions();
+        let mut read_only = free.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(locked, read_only).expect("read-only");
+        let saved = Prefs::new("en", ThemeMode::Light).save_to(&path);
+        std::fs::set_permissions(locked, free).expect("writable again");
+        assert!(saved.is_err(), "the save was refused");
+        assert_eq!(Prefs::load_from(&path), old);
+        assert_eq!(std::fs::read_dir(&folder).expect("pasta").count(), 1, "something was left beside the file");
+    }
+
     #[test]
     fn the_update_check_choice_comes_back() {
         let path = scratch("update-check");
