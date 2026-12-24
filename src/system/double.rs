@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// A folder of the test, in the place of the person's settings folder.
 pub fn settings_folder() -> PathBuf {
@@ -21,8 +22,9 @@ struct State {
     opened: Vec<String>,
 }
 
-#[derive(Default)]
-pub struct System(RefCell<State>);
+/// A clone is the same system: what a test keeps to look at after the app is gone.
+#[derive(Clone, Default)]
+pub struct System(Rc<RefCell<State>>);
 
 impl System {
     pub fn copy_text(&self, text: String) -> Result<(), String> {

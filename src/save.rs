@@ -464,6 +464,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A thread that is gone without an answer ends the wait at once, as a failure, and the next write can start.
+    #[test]
+    fn a_dead_thread_ends_the_wait_with_a_limit() {
+        let mut writer = Writer::new();
+        let (gone, rx) = std::sync::mpsc::channel();
+        drop(gone);
+        writer.inflight = Some(InFlight { tag: Tag::Special { epoch: 3 }, rx });
+        let started = std::time::Instant::now();
+        let done = writer.wait_for(std::time::Duration::from_secs(60)).expect("an answer");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        assert_eq!(done.tag, Tag::Special { epoch: 3 });
+        assert!(done.result.is_err() && !writer.is_busy());
+        assert!(writer.wait_for(std::time::Duration::from_secs(60)).is_none(), "nothing to wait for");
+    }
+
     /// O portão segura a gravação até o `release` (é o que o teste de UI usa para provar que a janela anda
     /// com o save em curso).
     #[test]

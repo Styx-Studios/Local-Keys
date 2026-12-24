@@ -214,15 +214,26 @@ an_update_waits_for! {
         app.change_open = true;
         app.chg_new = "x".into();
     };
-    a_password_typed_at_the_lock: |app| {
-        app.lock();
-        app.master = "x".into();
-    };
     the_password_of_a_new_vault: |app| {
         app.lock();
         app.new_master = "x".into();
     };
-    a_copied_password_not_cleared_yet: |app| app.system.copy_secret("x".into()).expect("a copy");
+    the_password_of_a_new_vault_confirmed: |app| {
+        app.lock();
+        app.new_confirm = "x".into();
+    };
+    the_password_of_the_file_to_import: |app| {
+        app.import_open = true;
+        app.import_password = "x".into();
+    };
+    the_old_master_password: |app| {
+        app.change_open = true;
+        app.chg_old = "x".into();
+    };
+    the_new_master_password_confirmed: |app| {
+        app.change_open = true;
+        app.chg_confirm = "x".into();
+    };
 }
 
 /// What is only on the screen holds nothing: an update that waited for it could wait for ever.
@@ -244,7 +255,164 @@ fn an_update_does_not_wait_for_what_loses_nothing() {
     app.delete_ask = Some((String::new(), String::new()));
     assert!(update_step(&mut app, Action::None));
     app.lock();
-    assert!(update_step(&mut app, Action::None), "a locked vault");
+    // Quick to type again, and forgotten there it would hold the update for days.
+    app.master = "x".into();
+    assert!(update_step(&mut app, Action::None), "the password that unlocks");
+}
+
+/// The real card, as each frame shows it: with a form open, UPDATE AND RESTART is refused and nothing is installed.
+///
+/// A program run by cargo is offered only the download, unless a variable says otherwise, and a debug build alone
+/// reads it: the test runs itself again with that variable. The release it offers has no file for any system, so not
+/// even an app that forgets to refuse gets to the network or to a file.
+#[cfg(debug_assertions)]
+#[test]
+fn the_update_card_of_the_frame_refuses_over_an_open_form() {
+    const NAME: &str = "ui_tests::closing::the_update_card_of_the_frame_refuses_over_an_open_form";
+    if std::env::var_os(craft_update::self_update::DEV_VAR).is_none() {
+        let again = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args(["--exact", NAME, "--nocapture"])
+            .env(craft_update::self_update::DEV_VAR, "1")
+            .output()
+            .expect("the program starts");
+        let said = String::from_utf8_lossy(&again.stdout);
+        assert!(again.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&again.stderr));
+        return;
+    }
+    let mut app = unlocked("update-refused", Prefs::new("en", ThemeMode::Dark));
+    app.open_add_form(NewKind::Login);
+    app.add_name = "half".into();
+    let mut harness = harness_wh(app, 900.0, 900.0);
+    harness.run_steps(2);
+    let nothing = craft_update::Asset { name: "nothing.txt".into(), size: 0, url: String::new(), sha256: None };
+    harness.state_mut().updater.offer(craft_update::Release { assets: vec![nothing], ..fake_release() });
+    harness.run_steps(3);
+    harness.get_by_label("UPDATE AND RESTART").click();
+    harness.run_steps(3);
+    harness.get_by_label_contains("Save or close your open work first");
+    assert!(harness.state().form_open && !harness.state().quit.load(Ordering::Relaxed));
+}
+
+/// The commands the window got when its X is clicked.
+fn click_the_x(app: &mut KeysApp) -> Vec<egui::ViewportCommand> {
+    let ctx = egui::Context::default();
+    egui_extras::install_image_loaders(&ctx);
+    let mut input = egui::RawInput::default();
+    input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    let mut output = ctx.run_ui(input, |ui| app.frame(ui));
+    output.textures_delta.clear();
+    output.viewport_output.into_values().flat_map(|view| view.commands).collect()
+}
+
+/// Without a tray (it could not start) a hidden window would have no way back: the X closes the app, by the way of
+/// Exit, and the vault is saved.
+#[test]
+fn without_a_tray_the_x_saves_and_closes() {
+    let (mut app, dir) = saved("x-no-tray");
+    let id = item_id(&app, "1lib.sk");
+    app.toggle_favorite(&id);
+    let commands = click_the_x(&mut app);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose), "the window was only hidden: {commands:?}");
+    assert!(commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
+    assert!(favorite_on_disk(&app, "1lib.sk"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── A copied password doesn't outlive the app ────────────────────────────────────────────────────────────────
+
+/// Only this process clears a copied password. It takes it away when it closes, so an update doesn't wait for it.
+#[test]
+fn closing_the_app_clears_the_copied_password() {
+    let (mut app, _dir) = saved("copy-close");
+    app.system.copy_secret("x".into()).expect("a copy");
+    assert!(update_step(&mut app, Action::None), "an update waits for the clipboard");
+    app.quit.store(true, Ordering::Relaxed);
+    let commands = frame_commands(&mut app);
+    assert!(commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
+    assert_eq!(app.system.clipboard(), "");
+    assert!(!app.system.clearing_clipboard());
+}
+
+/// The same when the app ends some other way, and after "Quit without saving".
+#[test]
+fn an_app_that_ends_clears_the_copied_password() {
+    let mut app = unlocked("copy-drop", Prefs::new("en", ThemeMode::Dark));
+    app.force_quit = true;
+    let system = app.system.clone();
+    system.copy_secret("x".into()).expect("a copy");
+    drop(app);
+    assert_eq!(system.clipboard(), "");
+}
+
+/// What the person copied after the password is not the app's to clear, nor is a user name.
+#[test]
+fn closing_the_app_leaves_what_was_copied_since() {
+    for secret_first in [true, false] {
+        let mut app = unlocked("copy-since", Prefs::new("en", ThemeMode::Dark));
+        app.force_quit = true;
+        let system = app.system.clone();
+        if secret_first {
+            system.copy_secret("x".into()).expect("a copy");
+        }
+        system.copy_text("mine".into()).expect("a copy");
+        drop(app);
+        assert_eq!(system.clipboard(), "mine");
+    }
+}
+
+/// An exit that is held back clears nothing: the app goes on, and so do the 30 seconds.
+#[test]
+fn an_exit_that_is_held_back_leaves_the_copied_password() {
+    let (mut app, _dir) = saved("copy-held-back");
+    let path = PathBuf::from(&app.path);
+    let writable = vault_read_only(&path);
+    let id = item_id(&app, "1lib.sk");
+    app.toggle_favorite(&id);
+    app.system.copy_secret("x".into()).expect("a copy");
+    app.quit.store(true, Ordering::Relaxed);
+    let commands = frame_commands(&mut app);
+    vault_writable(&path, writable);
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose), "{commands:?}");
+    assert_eq!(app.system.clipboard(), "x");
+    app.force_quit = true;
+}
+
+/// The end of the Windows session clears it only when it is certain: at `Query` the session may still go on.
+#[test]
+fn the_end_of_the_session_clears_the_copied_password() {
+    for force_quit in [false, true] {
+        let mut app = app("copy-session", Prefs::new("en", ThemeMode::Dark));
+        app.force_quit = force_quit;
+        app.system.copy_secret("x".into()).expect("a copy");
+        session(&mut app, SessionEndPhase::Query);
+        session(&mut app, SessionEndPhase::Cancelled);
+        assert_eq!(app.system.clipboard(), "x");
+        session(&mut app, SessionEndPhase::Ending);
+        assert_eq!(app.system.clipboard(), "");
+    }
+}
+
+/// A job that writes a file holds the app until the file is there, also with the vault locked meanwhile.
+#[test]
+fn an_export_holds_the_app_until_its_file_is_written() {
+    let (mut app, dir) = saved("export-holds");
+    let target = dir.join("new.tkeys");
+    let job = crate::jobs::Job::ExportVault {
+        target: target.display().to_string(),
+        raw: app.raw.clone().expect("an open vault"),
+        ids: vec![item_id(&app, "1lib.sk")],
+        password: zeroize::Zeroizing::new("x".into()),
+        params: crate::crypto::KdfParams { m_cost: 19 * 1024, t_cost: 4, p_cost: 1 },
+    };
+    app.start_job(&egui::Context::default(), "creating the new vault…", job);
+    app.lock();
+    let deadline = std::time::Instant::now() + LONG;
+    // Asked before looking for the file: once nothing holds the app, it has to be there.
+    while app.holds_open_work() {
+        assert!(std::time::Instant::now() < deadline, "the job never let the app go");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(target.exists(), "the app was free to close before the file was written");
 }
 
 /// Only `Close` closes the app, by the way of Exit: the vault is saved on the way.

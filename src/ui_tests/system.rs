@@ -24,8 +24,8 @@ const REACHES: [&str; 11] = [
 ];
 
 /// What a test must not start by itself: another program, the tray, the app as `main` makes it, an updater with the
-/// person's folders; and the temporary folders that nobody removes. (`Command::new` is also the palette's, in the app.)
-const NOT_IN_TESTS: [&str; 5] = ["process::Command", "craft_tray::spawn", "KeysApp::new(", "Updater::new(", "temp_dir()"];
+/// person's folders; and the temporary folders that nobody removes. A test may only run itself again.
+const NOT_IN_TESTS: [&str; 5] = ["Command::new(", "craft_tray::spawn", "KeysApp::new(", "Updater::new(", "temp_dir()"];
 
 /// Whatever reaches the system is in one file, which is not compiled in the tests: a test can't get there, not even
 /// by mistake. Said of the text of the sources, so nothing of the system is read to prove it.
@@ -53,7 +53,7 @@ fn the_code_that_reaches_the_system_is_not_in_the_test_program() {
         if name != "scratch.rs" {
             // The test files, and the tests at the end of the others.
             let tests = if name.starts_with("ui_tests") { text.as_str() } else { text.split_once("mod tests {").map_or("", |(_, tests)| tests) };
-            for line in tests.lines().filter(|line| !line.trim_start().starts_with("//")) {
+            for line in tests.lines().filter(|line| !line.trim_start().starts_with("//") && !line.contains("Command::new(std::env::current_exe()")) {
                 found.extend(NOT_IN_TESTS.iter().filter(|what| line.contains(**what)).map(|what| format!("the tests of {name}: {what}")));
             }
         }
@@ -147,4 +147,26 @@ fn the_page_of_a_release_opens_through_the_system() {
     let mut answer = Some(craft_update::updater::Action::OpenUrl(page.clone()));
     app.update_step(&egui::Context::default(), |_, _, _| answer.take().expect("asked once"));
     assert_eq!(app.system.opened(), [page]);
+}
+
+/// A generated password and a one-time code are secrets too: cleared after a while, and kept out of the history.
+#[test]
+fn the_generator_and_the_code_copy_as_secrets() {
+    let mut app = unlocked("copy-generated", Prefs::new("en", ThemeMode::Dark));
+    app.gen_open = true;
+    app.gen_result = "generated".into();
+    let mut harness = harness(app);
+    harness.run_steps(3);
+    harness.get_by_label("Copy").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().system.clipboard(), "generated");
+    assert!(harness.state().system.clearing_clipboard(), "copied as plain text");
+
+    let mut harness = harness_wh(unlocked("copy-code", Prefs::new("en", ThemeMode::Dark)), 480.0, 640.0);
+    harness.run_steps(2);
+    harness.get_by_label("TOTP").click();
+    harness.run_steps(2);
+    let code = harness.state().system.clipboard();
+    assert!(code.len() == 6 && code.bytes().all(|digit| digit.is_ascii_digit()), "not a code");
+    assert!(harness.state().system.clearing_clipboard(), "copied as plain text");
 }

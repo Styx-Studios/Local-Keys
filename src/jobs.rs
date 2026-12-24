@@ -467,6 +467,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Closing the app over any of these would leave no file.
+    #[test]
+    fn the_jobs_that_write_a_file_say_so() {
+        let target = String::new;
+        assert!(Job::SaveAttachment { target: target(), data_b64: String::new() }.writes_a_file());
+        assert!(Job::WriteExport { target: target(), text: String::new().into() }.writes_a_file());
+        assert!(!Job::ReadAttachment { item_id: String::new(), source: target() }.writes_a_file());
+    }
+
+    /// An attachment and an export replace the file whole: a hard link to the old one still has the old text, which a
+    /// write in place would have changed. One that fails leaves the old file, and no copy of a secret beside it.
+    #[test]
+    fn an_attachment_and_an_export_never_write_over_the_file() {
+        let writes: [fn(String) -> Result<String, JobError>; 2] = [|target| save_attachment(target, "aGk="), |target| write_export(target, "hi")];
+        for write in writes {
+            let folder = crate::scratch::folder("replaced");
+            std::fs::create_dir_all(&folder).expect("temp dir");
+            let (file, link) = (folder.join("out.txt"), folder.join("link.txt"));
+            std::fs::write(&file, "old").expect("the old file");
+            std::fs::hard_link(&file, &link).expect("a link to it");
+            assert!(write(file.display().to_string()).is_ok());
+            assert_eq!(std::fs::read(&file).expect("the file"), b"hi");
+            assert_eq!(std::fs::read(&link).expect("the old file"), b"old", "the file was written in place");
+            // A folder where the file goes: refused, and nothing stays beside it.
+            let refused = folder.join("folder");
+            std::fs::create_dir_all(refused.join("inside")).expect("temp dir");
+            assert!(write(refused.display().to_string()).is_err());
+            assert_eq!(std::fs::read_dir(&folder).expect("the folder").count(), 3, "something was left beside the file");
+        }
+    }
+
     #[test]
     fn cap_de_anexo_aceita_o_limite_e_recusa_acima() {
         assert!(!too_big(0));
