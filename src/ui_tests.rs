@@ -16,6 +16,8 @@ use crate::{FormCustomField, KeysApp, NewKind};
 mod closing;
 /// What keeps the tests out of the system of whoever runs them.
 mod system;
+/// What was typed in a field stays with what it was typed for.
+mod typed_text;
 
 /// Pasta temporária própria do teste (o `config.json` e o `state.json` de teste vão para lá).
 fn scratch(name: &str) -> PathBuf {
