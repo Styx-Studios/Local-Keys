@@ -56,7 +56,7 @@ use eframe::egui;
 use i18n::{tr, tr_fmt, tr_n, trc};
 use jobs::{AttachmentRead, Created, Job, JobError, JobResult, Renewed, Unlocked};
 use prefs::Prefs;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 const APP_ID: &str = "local-keys";
 /// Título da janela: o `winctl` acha a janela por ele para escondê-la e trazê-la de volta pela bandeja.
@@ -1815,35 +1815,13 @@ impl KeysApp {
         self.session = None;
         self.raw = None;
         self.items.clear();
-        self.master.clear();
-        self.new_master.clear();
-        self.new_confirm.clear();
-        self.add_pass.clear();
+        self.master.zeroize();
+        self.new_master.zeroize();
+        self.new_confirm.zeroize();
         self.form_open = false;
         self.form_edit_id = None;
-        self.form_target_kind = None;
-        self.form_err = None;
         self.new_kind_open = false;
-        self.add_url.clear();
-        self.add_notes.clear();
-        self.add_cardholder.clear();
-        self.add_brand.clear();
-        self.add_number.clear();
-        self.add_exp.clear();
-        self.add_code.clear();
-        self.brand_auto = true;
-        self.reveal_code = false;
-        self.add_first.clear();
-        self.add_last.clear();
-        self.add_email.clear();
-        self.add_phone.clear();
-        self.add_address.clear();
-        self.form_custom.clear();
-        self.form_attachments.clear();
-        self.reveal_form = false;
-        self.totp_warn = None;
-        self.reveal_totp = false;
-        self.totp_pending = None;
+        self.close_form_buffers();
         self.delete_ask = None;
         self.trash_open = false;
         self.purge_ask = None;
@@ -1859,15 +1837,15 @@ impl KeysApp {
         // trancar, e as janelas fecham junto.
         self.import_open = false;
         self.import_path.clear();
-        self.import_password.clear();
+        self.import_password.zeroize();
         self.reveal_import = false;
         self.import_report = None;
         self.gen_open = false;
-        self.gen_result.clear();
+        self.gen_result.zeroize();
         self.change_open = false;
-        self.chg_old.clear();
-        self.chg_new.clear();
-        self.chg_confirm.clear();
+        self.chg_old.zeroize();
+        self.chg_new.zeroize();
+        self.chg_confirm.zeroize();
         self.attach_item = None;
         self.att_purge_ask = None;
         self.attach_path.clear();
@@ -1919,9 +1897,9 @@ impl KeysApp {
         self.save_err = None;
         self.write_wait = None;
         self.err = None;
-        self.master.clear();
-        self.new_master.clear();
-        self.new_confirm.clear();
+        self.master.zeroize();
+        self.new_master.zeroize();
+        self.new_confirm.zeroize();
     }
 
     /// Troca a pasta do filtro da lista e lembra a escolha no config.json (o próximo cofre abre nela). O cofre
@@ -2059,7 +2037,7 @@ impl KeysApp {
     fn start_create(&mut self, ctx: &egui::Context) {
         self.create_replace_ask = false;
         let password = Zeroizing::new(std::mem::take(&mut self.new_master));
-        self.new_confirm.clear();
+        self.new_confirm.zeroize();
         // O cofre novo pode ser gravado no MESMO caminho de uma gravação que ainda está na fila (trancou com o
         // save em curso e criou outro ali): espera a fila — nada de dois escritores no mesmo arquivo.
         self.flush_saves();
@@ -2850,19 +2828,20 @@ impl KeysApp {
         }
     }
 
-    /// Zera os buffers do formulário (sucesso, cancelamento ou trancar).
+    /// Zera os buffers do formulário (sucesso, cancelamento ou trancar). `zeroize` where a secret may be: `clear` would
+    /// leave it in memory.
     fn close_form_buffers(&mut self) {
         self.add_name.clear();
         self.add_user.clear();
-        self.add_pass.clear();
-        self.add_totp.clear();
+        self.add_pass.zeroize();
+        self.add_totp.zeroize();
         self.add_url.clear();
-        self.add_notes.clear();
+        self.add_notes.zeroize();
         self.add_cardholder.clear();
         self.add_brand.clear();
-        self.add_number.clear();
+        self.add_number.zeroize();
         self.add_exp.clear();
-        self.add_code.clear();
+        self.add_code.zeroize();
         self.brand_auto = true;
         self.reveal_code = false;
         self.add_first.clear();
@@ -2872,11 +2851,14 @@ impl KeysApp {
         self.add_address.clear();
         self.add_folder_id = None;
         self.form_attachments.clear();
+        for field in &mut self.form_custom {
+            field.value.zeroize();
+        }
         self.form_custom.clear();
         self.reveal_form = false;
         self.totp_warn = None;
         self.reveal_totp = false;
-        self.totp_pending = None;
+        drop(self.totp_pending.take().map(Zeroizing::new));
         self.form_target_kind = None;
         self.form_err = None;
     }
@@ -2932,17 +2914,19 @@ impl KeysApp {
     /// "Ler QR de imagem…": seletor nativo de arquivo de imagem (a leitura e o decode correm no callback).
     fn add_totp_from_file(&mut self, ctx: &egui::Context) {
         let dialog = self.file_dialog().add_filter("PNG/JPEG/BMP", &["png", "jpg", "jpeg", "bmp"]);
-        let _ = self.pickers.ask(
-            ctx,
-            pickers::Ask::File(dialog),
-            Box::new(|app, paths| {
-                let Some(path) = paths.first() else { return };
-                match std::fs::read(path) {
-                    Ok(bytes) => app.apply_qr_bytes(&bytes),
-                    Err(_) => app.notice(tr("could not read the image file").to_string()),
-                }
-            }),
-        );
+        let _ = self.pickers.ask(ctx, pickers::Ask::File(dialog), Self::totp_file_then());
+    }
+
+    /// What the chosen image does: its key goes to the form that asked for it. The vault may have been locked, or the
+    /// form closed, while the dialog was open: then the key is not even read.
+    fn totp_file_then() -> pickers::Then {
+        Box::new(|app, paths| {
+            let Some(path) = paths.first().filter(|_| app.form_open) else { return };
+            match std::fs::read(path) {
+                Ok(bytes) => app.apply_qr_bytes(&bytes),
+                Err(_) => app.notice(tr("could not read the image file").to_string()),
+            }
+        })
     }
 
     /// "Colar imagem": lê a imagem da área de transferência e decodifica o QR dela.
@@ -3748,7 +3732,7 @@ impl KeysApp {
                     self.import_report = Some((count, imported.skipped));
                     self.import_open = false;
                     self.import_path.clear();
-                    self.import_password.clear();
+                    self.import_password.zeroize();
                 }
             }
             JobResult::Imported(Err(e)) => self.err = Some(self.job_error(e)),
@@ -4642,7 +4626,7 @@ impl KeysApp {
         } else if cancel || self.modal_should_close(ctx, &resp) {
             self.import_open = false;
             self.import_path.clear();
-            self.import_password.clear();
+            self.import_password.zeroize();
             self.reveal_import = false;
         }
     }
@@ -4729,8 +4713,8 @@ impl KeysApp {
                     // "Usar" só faz sentido com o form aberto — é ele que
                     // recebe a senha gerada.
                     if self.form_open && ghost(ui, tr("Use")).clicked() {
-                        self.add_pass = self.gen_result.clone();
-                        self.gen_result.clear();
+                        self.add_pass.zeroize();
+                        self.add_pass = std::mem::take(&mut self.gen_result);
                         close = true;
                     }
                 });
@@ -4752,7 +4736,7 @@ impl KeysApp {
         }
         if close || self.modal_should_close(ctx, &resp) {
             self.gen_open = false;
-            self.gen_result.clear();
+            self.gen_result.zeroize();
         }
     }
 
@@ -4796,9 +4780,9 @@ impl KeysApp {
             self.change_master(ctx);
         } else if cancel || self.modal_should_close(ctx, &resp) {
             self.change_open = false;
-            self.chg_old.clear();
-            self.chg_new.clear();
-            self.chg_confirm.clear();
+            self.chg_old.zeroize();
+            self.chg_new.zeroize();
+            self.chg_confirm.zeroize();
         }
     }
 

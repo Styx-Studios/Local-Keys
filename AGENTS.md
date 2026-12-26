@@ -90,6 +90,11 @@ changing anything:** the rules below are the summary, not the whole.
   calls `System::clear_copied_secret`: a copied password is cleared by a thread that ends with the process. The X hides
   the window only when the tray started (`the_x_hides`); without one it is Exit. What each close still loses is in
   `ROADMAP.md`, Known gaps
+- Text fields: egui keeps the editing history (undo, redo, cursor) of each one by its place on the screen.
+  `KeysApp::forget_typed_text`, called by `frame` before the first field and after the last one, drops it whenever
+  `typing_place_now` changes: the vault locked or opened, the item form or a dialog opened or closed. Nothing else
+  clears it. A new dialog with a text field goes in `typing_place_now`; the session ends in `lock` only; a text that
+  may hold a secret is emptied with `zeroize`, not `clear`. `src/ui_tests/typed_text.rs` checks the first two
 - `src/system.rs` — tests never touch the system clipboard, the credential store, the browser, a native file dialog, the
   network or the person's settings folder. The app reaches the first four only through `System` (one per app) and
   `show_dialog`: `system/real.rs`, which is not compiled in the tests, or `system/double.rs`, the same functions kept in

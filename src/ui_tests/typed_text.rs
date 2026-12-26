@@ -462,6 +462,23 @@ fn locking_empties_the_whole_item_form() {
     assert!(app.totp_pending.is_none());
 }
 
+/// The image chosen for a TOTP key arrives after its form is gone: it goes nowhere.
+#[test]
+fn an_image_chosen_for_a_form_that_is_gone_is_not_read() {
+    let folder = scratch("typed-late-image");
+    std::fs::create_dir_all(&folder).expect("temp dir");
+    let image = folder.join("no-image.png");
+    std::fs::write(&image, "not an image").expect("the file");
+    let mut app = unlocked("typed-late-image-app", ENGLISH());
+    let id = item_id(&app, "1lib.sk");
+    app.open_edit_form(&id);
+    KeysApp::totp_file_then()(&mut app, vec![image.clone()]);
+    assert!(app.toast.take().is_some(), "with the form open it is read, and refused");
+    app.lock();
+    KeysApp::totp_file_then()(&mut app, vec![image]);
+    assert!(app.toast.is_none() && app.add_totp.is_empty(), "read with the vault locked");
+}
+
 // ── the rule, in the text of the sources ─────────────────────────────────────────────────────────────────────
 
 /// `main.rs` without its tests, and the bodies of its methods by name.
