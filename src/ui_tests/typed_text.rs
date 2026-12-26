@@ -351,8 +351,7 @@ fn a_card_does_not_reach_the_next_item() {
 /// By the buttons, and with Save in the place of Cancel: the form of the next item opens in the middle of a frame.
 #[test]
 fn a_saved_password_does_not_reach_the_next_item_opened_by_its_button() {
-    let mut app = unlocked("typed-saved", ENGLISH());
-    app.path = scratch("typed-saved-vault").join("vault.tkeys").display().to_string();
+    let (mut app, _folder) = saved("typed-saved");
     let (first, next) = (item_id(&app, "1lib.sk"), item_id(&app, "account.matrix.org"));
     app.open_edit_form(&first);
     let mut harness = harness_wh(app, 900.0, 900.0);
@@ -360,6 +359,7 @@ fn a_saved_password_does_not_reach_the_next_item_opened_by_its_button() {
     type_and_pause(&mut harness, ("Password", 0), "first secret");
     click_labelled_button(&mut harness, "Save");
     assert!(!harness.state().form_open);
+    wait_writes_in(&mut harness);
     harness.state_mut().search = "account".into();
     harness.run_steps(2);
     click_labelled_button(&mut harness, "Edit");
