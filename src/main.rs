@@ -2914,14 +2914,15 @@ impl KeysApp {
     /// "Ler QR de imagem…": seletor nativo de arquivo de imagem (a leitura e o decode correm no callback).
     fn add_totp_from_file(&mut self, ctx: &egui::Context) {
         let dialog = self.file_dialog().add_filter("PNG/JPEG/BMP", &["png", "jpg", "jpeg", "bmp"]);
-        let _ = self.pickers.ask(ctx, pickers::Ask::File(dialog), Self::totp_file_then());
+        let _ = self.pickers.ask(ctx, pickers::Ask::File(dialog), self.totp_file_then());
     }
 
-    /// What the chosen image does: its key goes to the form that asked for it. The vault may have been locked, or the
-    /// form closed, while the dialog was open: then the key is not even read.
-    fn totp_file_then() -> pickers::Then {
-        Box::new(|app, paths| {
-            let Some(path) = paths.first().filter(|_| app.form_open) else { return };
+    /// What the chosen image does: its key goes to the form that asked for it, and to no other. The vault may have been
+    /// locked, or the form closed and another one opened, while the dialog was open: then the image is not even read.
+    fn totp_file_then(&self) -> pickers::Then {
+        let asked_by = self.form_scroll_seq;
+        Box::new(move |app, paths| {
+            let Some(path) = paths.first().filter(|_| app.form_open && app.form_scroll_seq == asked_by) else { return };
             match std::fs::read(path) {
                 Ok(bytes) => app.apply_qr_bytes(&bytes),
                 Err(_) => app.notice(tr("could not read the image file").to_string()),
@@ -3853,7 +3854,7 @@ impl KeysApp {
         }
         // Colagem de otpauth:// aplicada FORA do TextEdit (trocar o buffer dentro do `changed` do
         // campo quebra o cursor — o paste seguinte entraria no meio da chave).
-        if let Some(raw) = self.totp_pending.take()
+        if let Some(raw) = self.totp_pending.take().map(Zeroizing::new)
             && let otpauth::ParseResult::Ok(p) = otpauth::parse(&raw)
         {
             self.apply_parsed_totp(p);
@@ -4074,7 +4075,7 @@ impl KeysApp {
                                     // posição do campo: colar sobre uma chave antiga troca a chave.
                                     if edit.changed() {
                                         self.totp_warn = None;
-                                        self.totp_pending = None;
+                                        drop(self.totp_pending.take().map(Zeroizing::new));
                                         if let Some(link) = otpauth_tail(&self.add_totp) {
                                             self.totp_pending = Some(link.to_string());
                                         }
@@ -4443,7 +4444,7 @@ impl KeysApp {
             self.paste_totp_image();
         }
         if let Some(i) = remove_field {
-            self.form_custom.remove(i);
+            self.form_custom.remove(i).value.zeroize();
         }
         if add_field {
             self.form_custom.push(FormCustomField { id: String::new(), name: String::new(), value: String::new(), hidden: false, revealed: false });

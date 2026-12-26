@@ -352,6 +352,7 @@ fn a_card_does_not_reach_the_next_item() {
 #[test]
 fn a_saved_password_does_not_reach_the_next_item_opened_by_its_button() {
     let mut app = unlocked("typed-saved", ENGLISH());
+    app.path = scratch("typed-saved-vault").join("vault.tkeys").display().to_string();
     let (first, next) = (item_id(&app, "1lib.sk"), item_id(&app, "account.matrix.org"));
     app.open_edit_form(&first);
     let mut harness = harness_wh(app, 900.0, 900.0);
@@ -472,10 +473,18 @@ fn an_image_chosen_for_a_form_that_is_gone_is_not_read() {
     let mut app = unlocked("typed-late-image-app", ENGLISH());
     let id = item_id(&app, "1lib.sk");
     app.open_edit_form(&id);
-    KeysApp::totp_file_then()(&mut app, vec![image.clone()]);
+    app.totp_file_then()(&mut app, vec![image.clone()]);
     assert!(app.toast.take().is_some(), "with the form open it is read, and refused");
+    let asked_by_this_form = app.totp_file_then();
+    app.close_form_buffers();
+    app.form_open = false;
+    let other = item_id(&app, "account.matrix.org");
+    app.open_edit_form(&other);
+    asked_by_this_form(&mut app, vec![image.clone()]);
+    assert!(app.toast.is_none(), "read for another form");
+    let asked_before_locking = app.totp_file_then();
     app.lock();
-    KeysApp::totp_file_then()(&mut app, vec![image]);
+    asked_before_locking(&mut app, vec![image]);
     assert!(app.toast.is_none() && app.add_totp.is_empty(), "read with the vault locked");
 }
 
