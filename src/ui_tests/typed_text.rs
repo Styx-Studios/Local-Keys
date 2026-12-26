@@ -20,6 +20,8 @@ const NEW_VAULT_AGAIN: (&str, usize) = ("Confirm password", 0);
 type Screen = Harness<'static, KeysApp>;
 /// A text field: its name, and which one of that name.
 type Field = (&'static str, usize);
+/// A way of seeing that the vault was written, and the name of its test vault.
+type Wait = (&'static str, fn(&mut Screen));
 
 fn node<'a>(harness: &'a Screen, (name, nth): Field) -> Node<'a> {
     let is_field = |node: &Node<'_>| matches!(node.accesskit_node().role(), Role::TextInput | Role::PasswordInput | Role::MultilineTextInput);
@@ -133,7 +135,7 @@ fn locking_without_saving_forgets_the_typed_password() {
 /// the saves, or at the end of the Windows session (that one may be called off).
 #[test]
 fn changing_the_master_password_forgets_the_typed_one() {
-    let waits: [(&str, fn(&mut Screen)); 3] = [
+    let waits: [Wait; 3] = [
         ("typed-rekey-frame", |harness| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while !harness.state().locked() {
@@ -161,6 +163,20 @@ fn a_session_lost_in_any_other_way_forgets_the_typed_password() {
     harness.state_mut().session = None;
     harness.state_mut().raw = None;
     stays_locked(harness, &dir, "no session");
+}
+
+/// Opened and locked again with no frame in between: the screen looks the same as before.
+#[test]
+fn a_vault_locked_before_the_next_frame_forgets_the_typed_password() {
+    let (mut app, dir) = saved("typed-no-frame");
+    let raw = app.raw.clone().expect("a vault");
+    app.lock();
+    let mut harness = harness(app);
+    harness.run_steps(2);
+    type_and_pause(&mut harness, UNLOCK, VAULT_PASSWORD);
+    harness.state_mut().adopt(crate::crypto::test_session(), raw);
+    harness.state_mut().lock();
+    stays_locked(harness, &dir, "no frame");
 }
 
 /// What was undone before the vault opened doesn't come back by a redo after it is locked.
@@ -234,14 +250,14 @@ fn the_passwords_of_a_new_vault_are_forgotten() {
 fn who_is_typing_keeps_the_field() {
     let mut app = app("typed-keeps", ENGLISH());
     app.path = "C:\\tmp\\cofre.tkeys".into();
+    // The line of the error is there from the start: a line that comes up moves what is below it.
+    app.err = Some("an error".into());
     let mut harness = harness(app);
     harness.run_steps(2);
     // A vault being opened, for as long as `answer` is there.
     let (answer, waiting) = std::sync::mpsc::channel();
     harness.state_mut().job_rx = Some(waiting);
     harness.state_mut().job_label = Some("unlocking…");
-    // The line of the error is there from the start: a line that comes up moves what is below it.
-    harness.state_mut().err = Some("an error".into());
     type_and_pause(&mut harness, NEW_VAULT, "abc");
     drop(answer);
     harness.run_steps(2);
@@ -328,7 +344,7 @@ fn a_login_does_not_reach_the_next_item() {
 #[test]
 fn a_card_does_not_reach_the_next_item() {
     let harness = harness_wh(unlocked_kinds("typed-card", ENGLISH()), 900.0, 1000.0);
-    let fields = [(("Number", 0), "4111111111111111"), (("Security code", 0), "987")];
+    let fields = [(("Number", 0), "4111111111111111"), (("Security code", 0), "9876")];
     next_form_is_clean(harness, &fields, |app| app.open_edit_form(&item_id(app, "Nubank")), |app| app.open_add_form(NewKind::Card));
 }
 
@@ -455,7 +471,9 @@ fn methods() -> (String, Vec<(String, String)>) {
     let methods = code
         .split("\n    fn ")
         .skip(1)
-        .map(|method| (method.split(['(', '<']).next().unwrap_or_default().to_string(), method.split("\n    }\n").next().unwrap_or_default().to_string()))
+        .map(|method| {
+            (method.split(['(', '<']).next().unwrap_or_default().to_string(), method.split("\n    }\n").next().unwrap_or_default().to_string())
+        })
         .collect();
     (code, methods)
 }
@@ -484,7 +502,8 @@ fn every_dialog_with_a_text_field_is_a_typing_place() {
     let places = &methods.iter().find(|(name, _)| name == "typing_place_now").expect("typing_place_now").1;
     let mut seen = 0;
     for (name, body) in methods.iter().filter(|(name, _)| name.ends_with("_modal")) {
-        if !["line(", "block(", "TextEdit::"].iter().any(|field| body.contains(&format!("ui.add({field}")) || body.contains(&format!(".add({field}"))) {
+        if !["line(", "block(", "TextEdit::"].iter().any(|field| body.contains(&format!("ui.add({field}")) || body.contains(&format!(".add({field}")))
+        {
             continue;
         }
         seen += 1;

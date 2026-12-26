@@ -1168,6 +1168,22 @@ fn spawn_tray() -> (Option<craft_tray::Tray>, Arc<AtomicBool>) {
 /// `HasDisplayHandle` da janela; guardado como closure para o app não nomear o tipo do winit.
 type DialogParent = Box<dyn Fn(rfd::AsyncFileDialog) -> rfd::AsyncFileDialog>;
 
+/// What the text fields on screen are about: which vault, item and dialog. egui keeps the undo history of a field
+/// by its place on the screen, so without this a field would offer what was typed there for something else.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct TypingPlace {
+    session_epoch: u64,
+    locked: bool,
+    /// A password left the lock screen for the job that opens or creates a vault.
+    opening: bool,
+    /// The opening of the item form, and how many custom fields it has (removing one moves the others up).
+    form: Option<(u64, usize)>,
+    /// The other dialogs with a text field: open or not.
+    dialogs: [bool; 8],
+    attachments_of: Option<String>,
+    folder_renamed: Option<String>,
+}
+
 struct KeysApp {
     prefs: Prefs,
     /// Seletor nativo async (src/pickers.rs): a resposta chega num frame
@@ -1449,6 +1465,8 @@ struct KeysApp {
     /// O painel de rodapé (barra da seleção ou contagem) neste quadro. O toast é desenhado ACIMA
     /// dele: em janela estreita a barra quebra em duas linhas e o aviso cobria "Clear selection".
     footer_rect: Option<egui::Rect>,
+    /// Where the text fields' editing history belongs to ([`Self::forget_typed_text`]).
+    typing_place: TypingPlace,
     /// Onde o config.json é gravado (os testes apontam para uma pasta temporária).
     config_file: std::path::PathBuf,
     /// Onde o `state.json` é gravado (último cofre aberto); os testes apontam para uma pasta temporária.
@@ -1617,6 +1635,7 @@ impl KeysApp {
             palette: craft_palette::Palette::default(),
             top_bar_rect: None,
             footer_rect: None,
+            typing_place: TypingPlace::default(),
             config_file: system::settings_folder().join("config.json"),
             state_file: system::settings_folder().join("state.json"),
             #[cfg(test)]
@@ -1642,6 +1661,41 @@ impl KeysApp {
 
     fn locked(&self) -> bool {
         self.session.is_none()
+    }
+
+    /// What the text fields drawn now are about. A new dialog with a text field goes in here
+    /// (`ui_tests/typed_text.rs` fails otherwise).
+    fn typing_place_now(&self) -> TypingPlace {
+        TypingPlace {
+            session_epoch: self.session_epoch,
+            locked: self.locked(),
+            opening: self.locked() && self.job_label.is_some(),
+            form: self.form_open.then_some((self.form_scroll_seq, self.form_custom.len())),
+            dialogs: [
+                self.import_open,
+                self.gen_open,
+                self.change_open,
+                self.merge_open,
+                self.export_open,
+                self.export_vault_open,
+                self.folders_open,
+                self.folder_new_open,
+            ],
+            attachments_of: self.attach_item.clone(),
+            folder_renamed: self.folder_edit_id.clone(),
+        }
+    }
+
+    /// Drops the editing history (undo, redo, cursor) of every text field when what they are about changed since the
+    /// last call: the vault was locked or opened, a form or a dialog opened or closed. The one place that does it. It
+    /// looks at the state, not at who changed it, so no way of locking can miss it. The frame calls it before the
+    /// first field is drawn, and again after the last one: what changed in the middle of it does not wait for the next.
+    fn forget_typed_text(&mut self, ctx: &egui::Context) {
+        let place = self.typing_place_now();
+        if place != self.typing_place {
+            ctx.data_mut(|data| data.remove_by_type::<egui::text_edit::TextEditState>());
+            self.typing_place = place;
+        }
     }
 
     // ── seletores nativos: um construtor só, com janela-mãe e pasta inicial ──
@@ -5751,6 +5805,9 @@ impl KeysApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
+        // Whatever locked, opened or closed something since the last frame: no field is drawn with the old history.
+        self.forget_typed_text(ctx);
+
         // O rodapé só existe na tela destrancada: zera o retângulo medido no quadro anterior.
         self.footer_rect = None;
 
@@ -5803,6 +5860,7 @@ impl KeysApp {
 
         // rodapé: progresso do job (card + spinner) e o toast, centro embaixo
         self.footer(ctx);
+        self.forget_typed_text(ctx);
     }
 }
 
