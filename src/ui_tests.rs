@@ -1020,7 +1020,7 @@ fn form_scroll_keys_do_not_leak_through_popups_or_the_palette() {
     press(&mut harness, egui::Key::Home, egui::Modifiers::NONE);
     let no_topo = harness.get_by_label("Title").rect().top();
     assert!((no_topo - topo).abs() <= 1.0, "o Home não voltou ao topo: Title em {no_topo} (topo {topo})");
-    harness.state_mut().updater.offer(fake_release());
+    harness.state_mut().updater.offer_without_a_pause(fake_release());
     harness.run_steps(2);
     assert!(harness.state().updater.prompt_open(), "o prompt do atualizador não abriu");
     let antes_prompt = harness.get_by_label("Title").rect().top();
@@ -3161,7 +3161,7 @@ fn the_open_update_prompt_keeps_the_selection_keys_off_the_list() {
     click_row(&mut harness, "1lib.sk", egui::Modifiers::COMMAND);
     assert_eq!(harness.state().selection.len(), 2);
 
-    harness.state_mut().updater.offer(fake_release());
+    harness.state_mut().updater.offer_without_a_pause(fake_release());
     harness.run_steps(2);
     assert!(harness.state().updater.prompt_open(), "o prompt do atualizador está aberto");
     assert!(harness.state().any_modal_open(), "e conta como modal para o teclado da seleção");

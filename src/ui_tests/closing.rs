@@ -55,7 +55,7 @@ fn an_exit_that_is_held_back_takes_the_offer_off_the_warning() {
     let writable = vault_read_only(&path);
     let id = item_id(&app, "1lib.sk");
     app.toggle_favorite(&id);
-    app.updater.offer(fake_release());
+    app.updater.offer_without_a_pause(fake_release());
     app.quit.store(true, Ordering::Relaxed);
     let commands = frame_commands(&mut app);
     vault_writable(&path, writable);
@@ -285,7 +285,7 @@ fn the_update_card_of_the_frame_refuses_over_an_open_form() {
     let mut harness = harness_wh(app, 900.0, 900.0);
     harness.run_steps(2);
     let nothing = craft_update::Asset { name: "nothing.txt".into(), size: 0, url: String::new(), sha256: None };
-    harness.state_mut().updater.offer(craft_update::Release { assets: vec![nothing], ..fake_release() });
+    harness.state_mut().updater.offer_without_a_pause(craft_update::Release { assets: vec![nothing], ..fake_release() });
     harness.run_steps(3);
     harness.get_by_label("UPDATE AND RESTART").click();
     harness.run_steps(3);
